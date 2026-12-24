@@ -1,0 +1,43 @@
+name: Rust
+on:
+  push:
+    branches: [rust]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: .exe }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, exe: "" }
+          - { os: macos-latest, target: aarch64-apple-darwin, exe: "" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.target }}-${{ hashFiles('Cargo.toml') }}-${{ github.sha }}
+          restore-keys: ${{ matrix.target }}-
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable && rustc --version
+      - name: Check
+        run: cargo clippy --all-targets --message-format short
+      - name: Test
+        run: cargo test --no-fail-fast
+      - name: Build
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wharfkey-${{ matrix.target }}
+          path: |
+            target/release/wharfkey${{ matrix.exe }}
+            Cargo.lock

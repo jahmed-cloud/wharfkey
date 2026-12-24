@@ -12,3 +12,4 @@ portal.pid
 /dist/
 node_modules/
 *.tgz
+/target/
