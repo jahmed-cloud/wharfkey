@@ -7,12 +7,15 @@ const http = require('node:http');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 
-const { flagPortClashes, tcpCheck } = require('./lib/util');
+const { flagPortClashes } = require('./lib/util');
 const { createPodman } = require('./lib/podman');
 const { createDocker } = require('./lib/docker');
 const { createKube } = require('./lib/kube');
 const { createStore } = require('./lib/store');
 const { createListeners } = require('./lib/listeners');
+const { createStats } = require('./lib/stats');
+const { createAutostart } = require('./lib/autostart');
+const { createReach, answers, isLocalUrl, checkPort } = require('./lib/net-tools');
 
 const PORT = Number(process.env.PORTAL_PORT || 9000);
 const HOST = '127.0.0.1';
@@ -29,41 +32,51 @@ const podman = createPodman();
 const docker = createDocker();
 const kube = createKube({ getSettings: () => store.settings });
 const listeners = createListeners({ ownPort: PORT });
+const reach = createReach();
+const stats = createStats({ sources: [{ engine: 'podman', read: podman.stats }, { engine: 'docker', read: docker.stats }] });
+const autostart = createAutostart({ getSettings: () => store.settings, podman, docker });
 
 // ---------------------------------------------------------------------------------------------
 // State
 
-async function reach(url) {
-  try {
-    const u = new URL(url);
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)) return '';
-    const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
-    return (await tcpCheck(u.hostname.replace(/^\[|\]$/g, ''), port)) ? 'up' : 'down';
-  } catch {
-    return '';
-  }
-}
-
-async function getState() {
-  const [p, d, custom] = await Promise.all([
+// Containers of both engines, without listing a container twice when Podman also serves Docker's API.
+async function listContainers() {
+  const [p, d] = await Promise.all([
     podman.list(),
     docker.list().catch((e) => ({ ok: false, installed: true, status: { available: true, error: e.message }, items: [] })),
-    Promise.all(store.vault.custom.map(async (c) => ({ ...c, reach: c.url ? await reach(c.url) : '' }))),
   ]);
-  const k = kube.snapshot();
   const podmanIds = new Set(p.items.map((i) => i.id));
   const dockerItems = d.items.filter((i) => !podmanIds.has(i.id));
   const containers = [...p.items, ...dockerItems];
   flagPortClashes(containers);
+  return { p, d, dockerItems, containers };
+}
+
+async function getState() {
+  const { p, d, dockerItems, containers } = await listContainers();
+  const k = kube.snapshot();
+  for (const c of containers) {
+    for (const port of c.published) port.reach = port.url && c.state === 'running' ? reach(port.url, c.startedAt) : '';
+  }
   return {
     podman: { ok: p.ok, installed: p.installed !== false, error: p.error || '', machine: p.machine || { state: 'running' }, count: p.items.length },
     docker: { ...(d.status || {}), ok: d.ok, count: dockerItems.length },
     kube: { installed: k.installed, version: k.version, loading: k.loading, current: k.current, contexts: k.contexts, count: k.items.length, showSystemNamespaces: store.settings.kube.showSystemNamespaces },
     items: [...containers, ...k.items],
     vault: store.vault.apps,
-    custom,
+    custom: store.vault.custom.map((c) => ({ ...c, reach: c.url ? reach(c.url) : '' })),
+    pins: store.settings.pins,
+    autostart: { ...store.settings.autostart, report: autostart.report },
     portalPort: PORT,
   };
+}
+
+async function portClaims() {
+  const claims = new Map([[PORT, ['Wharfkey']]]);
+  for (const c of (await listContainers()).containers) {
+    for (const port of c.published) claims.set(port.hostPort, [...(claims.get(port.hostPort) || []), c.name]);
+  }
+  return claims;
 }
 
 async function membersOf(engine, group) {
@@ -126,13 +139,13 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
   res.end(data);
 }
 
-function readBody(req) {
+function readBody(req, limit = 64 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > 64 * 1024) {
+      if (size > limit) {
         reject(Object.assign(new Error('body too large'), { status: 413 }));
         req.destroy();
       } else chunks.push(c);
@@ -168,6 +181,28 @@ async function handleApi(req, res, url) {
     await doAction(await readBody(req));
     return send(res, 200, { ok: true });
   }
+  if (m === 'GET' && p === '/api/stats') return send(res, 200, await stats());
+  if (m === 'GET' && p === '/api/reach') {
+    const target = url.searchParams.get('url') || '';
+    if (!isLocalUrl(target)) return send(res, 400, { error: 'only addresses on this PC can be checked' });
+    return send(res, 200, { up: await answers(target) });
+  }
+  if (m === 'GET' && p === '/api/port') {
+    const port = Number(url.searchParams.get('port'));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return send(res, 400, { error: 'Enter a port between 1 and 65535' });
+    return send(res, 200, await checkPort(port, await portClaims()));
+  }
+  if (m === 'PUT' && p === '/api/pins') {
+    const b = await readBody(req);
+    await store.setPin(b.key, b.on);
+    return send(res, 200, { ok: true });
+  }
+  if (m === 'PUT' && p === '/api/autostart') {
+    await store.setAutostart(await readBody(req));
+    return send(res, 200, { ok: true });
+  }
+  if (m === 'GET' && p === '/api/backup') return send(res, 200, store.backup());
+  if (m === 'POST' && p === '/api/backup') return send(res, 200, await store.restore(await readBody(req, 5 * 1024 * 1024)));
   if (m === 'GET' && p === '/api/logs') return send(res, 200, { text: await getLogs(url.searchParams) });
 
   const mm = p.match(/^\/api\/machine\/(start|stop|restart)$/);
@@ -242,4 +277,5 @@ process.on('exit', () => kube.stopAllForwards());
 server.listen(PORT, HOST, () => {
   console.log(`Wharfkey listening on http://localhost:${PORT}`);
   kube.refresh().catch(() => {});
+  if (process.env.PORTAL_SIGN_IN === '1') autostart.run().catch((e) => console.error('Autostart failed:', e));
 });

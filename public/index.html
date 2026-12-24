@@ -6,99 +6,66 @@
   <title>Wharfkey</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
+  <script src="js/theme.js"></script>
+  <script type="module" src="js/app.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <img src="favicon.svg" alt="" width="22" height="22">
-      <h1>Wharfkey</h1>
+  <aside class="sidebar">
+    <a class="brand" href="#/apps"><img src="favicon.svg" alt="" width="24" height="24"><span>Wharfkey</span></a>
+    <nav id="nav" aria-label="Pages"></nav>
+    <div id="pinned" class="pinned"></div>
+    <div id="engines" class="engines"></div>
+  </aside>
+
+  <div class="content">
+    <div id="banner" class="banner" role="status" hidden></div>
+    <header class="page-head">
+      <div class="page-title">
+        <h1 id="title">Apps</h1>
+        <p id="subtitle"></p>
+      </div>
+      <input id="search" type="search" placeholder="Search ( / )" aria-label="Search this page" autocomplete="off" spellcheck="false">
+      <button id="add-link" class="btn" type="button">Add link</button>
+    </header>
+    <div id="body" class="body">
+      <main id="page"></main>
+      <aside id="detail" class="detail" aria-label="App details" hidden></aside>
     </div>
-    <div id="machine" class="machine"></div>
-    <div class="spacer"></div>
-    <input id="search" type="search" placeholder="Filter apps, links, ports, images…" autocomplete="off" spellcheck="false">
-    <button id="add-link" class="btn">+ Add link</button>
-    <button id="open-sources" class="btn ghost">Sources</button>
-    <button id="refresh" class="btn ghost" title="Refresh now">Refresh</button>
-  </header>
+  </div>
 
-  <section id="summary" class="summary"></section>
-  <div id="sources" class="sources"></div>
-  <div id="banner" class="banner" hidden></div>
-
-  <main>
-    <section>
-      <h2>My links</h2>
-      <div id="custom" class="grid links"></div>
-    </section>
-
-    <section>
-      <h2>Containers and clusters</h2>
-      <div id="apps" class="grid"></div>
-    </section>
-
-    <section>
-      <details id="listeners-section" class="listeners">
-        <summary>
-          <span>Other apps listening on this PC</span>
-          <small>ports opened by programs outside Podman, Docker and Kubernetes (scanned when you open this)</small>
-        </summary>
-        <div class="listeners-tools">
-          <label class="check"><input type="checkbox" id="show-services"> Include Windows services</label>
-          <button id="rescan" class="btn small ghost">Rescan</button>
-        </div>
-        <div id="listeners"></div>
-      </details>
-    </section>
-  </main>
-
-  <dialog id="editor">
+  <dialog id="editor" aria-labelledby="editor-title">
     <form method="dialog" id="editor-form">
-      <h3 id="editor-title">Edit</h3>
-      <label id="editor-name-row">Name<input name="name" autocomplete="off" placeholder="e.g. Grafana (test)"></label>
-      <div class="field">
-        <span class="field-label">Icon</span>
-        <div id="icon-grid" class="icon-grid" role="radiogroup" aria-label="Icon"></div>
+      <h2 id="editor-title">Edit</h2>
+      <div class="two" id="editor-name-row">
+        <label>Name<input name="name" autocomplete="off" maxlength="200"></label>
+        <label>Group<input name="category" autocomplete="off" maxlength="60" list="categories" placeholder="Optional, e.g. Work"></label>
+        <datalist id="categories"></datalist>
       </div>
       <label>URL<input name="url" placeholder="http://localhost:3000" autocomplete="off" spellcheck="false"></label>
       <div class="two">
-        <label>ID / Username<input name="username" autocomplete="off" spellcheck="false"></label>
-        <label>Password<input name="password" type="text" autocomplete="off" spellcheck="false"></label>
+        <label>ID / username<input name="username" autocomplete="off" spellcheck="false"></label>
+        <label>Password
+          <span class="with-button">
+            <input name="password" type="text" autocomplete="off" spellcheck="false" class="mono">
+            <button type="button" id="generate" class="btn small" title="Fill in a random 20-character password">Generate</button>
+          </span>
+        </label>
       </div>
       <label>Notes<textarea name="notes" rows="3"></textarea></label>
-      <p class="hint">Saved in vault.json next to the portal, as plain text, on this PC only.</p>
+      <div class="field">
+        <span id="icon-label">Icon</span>
+        <div id="icon-grid" class="icon-grid" role="radiogroup" aria-labelledby="icon-label"></div>
+      </div>
+      <p class="hint">Saved as plain text in vault.json, on this PC only.</p>
       <div class="dialog-actions">
-        <button type="button" id="editor-delete" class="btn danger ghost">Delete</button>
+        <button type="button" id="editor-delete" class="btn danger">Delete</button>
         <span class="spacer"></span>
-        <button type="button" id="editor-cancel" class="btn ghost">Cancel</button>
-        <button type="submit" id="editor-save" class="btn primary">Save</button>
+        <button type="button" id="editor-cancel" class="btn">Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
       </div>
     </form>
   </dialog>
 
-  <dialog id="sources-dialog" class="sources-dialog">
-    <div class="dialog-body">
-      <h3>Sources</h3>
-      <div id="sources-body"></div>
-      <div class="dialog-actions">
-        <span class="spacer"></span>
-        <button type="button" id="sources-close" class="btn ghost">Close</button>
-        <button type="button" id="sources-save" class="btn primary">Save</button>
-      </div>
-    </div>
-  </dialog>
-
-  <dialog id="logs" class="logs-dialog">
-    <div class="logs-head">
-      <h3 id="logs-title">Logs</h3>
-      <span class="spacer"></span>
-      <button id="logs-refresh" class="btn small ghost">Reload</button>
-      <button id="logs-close" class="btn small">Close</button>
-    </div>
-    <pre id="logs-body"></pre>
-  </dialog>
-
   <div id="toasts" class="toasts" aria-live="polite"></div>
-
-  <script src="app.js"></script>
 </body>
 </html>

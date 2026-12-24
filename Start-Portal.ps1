@@ -12,11 +12,13 @@
     .\Start-Portal.ps1           # start (if not already running) and open the browser
     .\Start-Portal.ps1 -NoOpen   # start without opening the browser
     .\Start-Portal.ps1 -Stop     # stop the portal
+    .\Start-Portal.ps1 -SignIn   # used by the startup shortcut: also starts the apps you chose in Settings
 #>
 [CmdletBinding()]
 param(
     [int] $Port = 9000,
     [switch] $NoOpen,
+    [switch] $SignIn,
     [switch] $Stop
 )
 
@@ -48,6 +50,7 @@ if (-not $running) {
     $node = (Get-Command node -ErrorAction SilentlyContinue).Source
     if (-not $node) { throw 'node is not on PATH. Install Node.js 18 or newer.' }
     $env:PORTAL_PORT = "$Port"
+    $env:PORTAL_SIGN_IN = if ($SignIn) { '1' } else { '0' }
     $p = Start-Process -FilePath $node -ArgumentList "`"$server`"" -WorkingDirectory $PSScriptRoot `
         -WindowStyle Hidden -PassThru -RedirectStandardOutput $logFile -RedirectStandardError "$logFile.err"
     Set-Content -Path $pidFile -Value $p.Id
@@ -61,4 +64,4 @@ else {
     Write-Host "Wharfkey already running on $url (pid $($running.Id))."
 }
 
-if (-not $NoOpen) { Start-Process $url }
+if (-not $NoOpen -and -not $SignIn) { Start-Process $url }

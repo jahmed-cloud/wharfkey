@@ -1,7 +1,6 @@
 # Saved links and logins (plain text) and which clusters are switched on: local only
-vault.json
-settings.json
-*.json.tmp
+vault.json*
+settings.json*
 .env
 
 # Runtime files
