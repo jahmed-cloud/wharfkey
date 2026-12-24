@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use serde::Serialize;
@@ -9,7 +10,7 @@ use serde_json::Value;
 
 use crate::autostart::Engine;
 use crate::stats::{duration_seconds, size_bytes, Sample};
-use crate::util::{clean_err, describe_port, detect_logins, first, list, text, Env, Error, Exec, Item, Ran, Result};
+use crate::util::{is_on, pause, stop_order, clean_err, describe_port, detect_logins, first, list, text, Env, Error, Exec, Item, Ran, Result};
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Machine {
@@ -31,7 +32,7 @@ pub struct Listing {
 
 pub struct Podman {
     exec: Exec,
-    details: Mutex<HashMap<String, (Env, String)>>, // id -> settings and health
+    details: Mutex<HashMap<String, (Env, String, String)>>, // id -> settings and health
 }
 
 fn args(parts: &[&str]) -> Vec<String> {
@@ -102,13 +103,18 @@ impl Podman {
             if let (0, Ok(found)) = (r.code, serde_json::from_str::<Value>(&r.out)) {
                 let mut known = self.details.lock().unwrap();
                 for c in found.as_array().into_iter().flatten() {
-                    known.insert(text(c, "Id"), (Env::from_list(list(c, "Config/Env")), text(c, "State/Health/Status")));
+                    // A name in Podman 5, a number before that.
+                    let signal = match &c["Config"]["StopSignal"] {
+                        Value::Number(n) => n.to_string(),
+                        other => other.as_str().unwrap_or_default().to_string(),
+                    };
+                    known.insert(text(c, "Id"), (Env::from_list(list(c, "Config/Env")), text(c, "State/Health/Status"), signal));
                 }
             }
         }
         let mut known = self.details.lock().unwrap();
         known.retain(|id, _| rows.iter().any(|r| r["Id"].as_str() == Some(id)));
-        let none = (Env::default(), String::new());
+        let none = (Env::default(), String::new(), String::new());
         let items = rows.iter().map(|r| item(r, known.get(&text(r, "Id")).unwrap_or(&none))).collect();
         Listing { ok: true, installed: true, items, ..Listing::default() }
     }
@@ -122,18 +128,61 @@ impl Podman {
         self.done(&call, action, 180_000).await
     }
 
-    /// A compose project lives in one pod: let podman start it in dependency order.
+    /// A compose project lives in one pod: let podman start it in dependency order. Stopping goes by
+    /// container: "podman pod stop" says OK and stops nothing once a container of the pod has ended,
+    /// as a finished setup job has (seen with podman 5.8).
     pub async fn group_action(&self, members: &[Item], action: &str) -> Result<()> {
+        if action == "stop" {
+            return self.stop_group(members).await;
+        }
         let pod = members.first().map(|m| m.pod.as_str()).filter(|p| !p.is_empty() && members.iter().all(|m| m.pod == *p));
         let mut call = if pod.is_some() { vec!["pod", action] } else { vec![action] };
-        if action == "stop" {
-            call.extend(["-t", "10"]);
-        }
         match pod {
             Some(pod) => call.push(pod),
             None => call.extend(members.iter().map(|m| m.name.as_str())),
         }
         self.done(&call, action, 300_000).await
+    }
+
+    /// However it is asked, Podman stops the containers of a pod one after the other, ten seconds for
+    /// each that does not listen. Sending all of them the signal to end does work at the same time. So
+    /// that comes first, and only those that are still there after ten seconds are ended by force.
+    async fn stop_group(&self, members: &[Item]) -> Result<()> {
+        for group in stop_order(members) {
+            let names: Vec<&str> = group.iter().map(|m| m.name.as_str()).collect();
+            if let [only] = names[..] {
+                self.item_action(only, "stop").await?;
+                continue;
+            }
+            let mut signals: Vec<&str> = group.iter().map(|m| if m.stop_signal.is_empty() { "SIGTERM" } else { m.stop_signal.as_str() }).collect();
+            signals.sort_unstable();
+            signals.dedup();
+            for signal in signals {
+                let these = group.iter().filter(|m| m.stop_signal == signal || (m.stop_signal.is_empty() && signal == "SIGTERM")).map(|m| m.name.as_str());
+                let call: Vec<&str> = ["kill", "--signal", signal].into_iter().chain(these).collect();
+                self.podman(&call, 20_000).await; // one that has just ended is no problem
+            }
+            let until = Instant::now() + Duration::from_secs(10);
+            let mut left = names.clone();
+            while Instant::now() < until {
+                let now = self.list().await;
+                if now.ok {
+                    left.retain(|n| now.items.iter().any(|i| i.name == *n && is_on(&i.state)));
+                }
+                if left.is_empty() {
+                    break;
+                }
+                pause(300).await;
+            }
+            if !left.is_empty() {
+                let call: Vec<&str> = ["kill", "--signal", "SIGKILL"].into_iter().chain(left).collect();
+                self.podman(&call, 20_000).await;
+            }
+            // So Podman knows that it was meant, also for one that ended by itself in the meantime.
+            let call: Vec<&str> = ["stop", "-t", "5"].into_iter().chain(names).collect();
+            self.done(&call, "stop", 120_000).await?;
+        }
+        Ok(())
     }
 
     async fn done(&self, call: &[&str], action: &str, timeout_ms: u64) -> Result<()> {
@@ -154,7 +203,7 @@ impl Podman {
     }
 }
 
-fn item(r: &Value, (env, health): &(Env, String)) -> Item {
+fn item(r: &Value, (env, health, stop_signal): &(Env, String, String)) -> Item {
     let id = text(r, "Id");
     let name = r["Names"][0].as_str().filter(|n| !n.is_empty()).map(String::from).unwrap_or_else(|| id.chars().take(12).collect());
     let label = |key: &str| r["Labels"][key].as_str().unwrap_or_default().to_string();
@@ -198,6 +247,7 @@ fn item(r: &Value, (env, health): &(Env, String)) -> Item {
         started_at: r["StartedAt"].as_i64().unwrap_or(0),
         exit_code: r["ExitCode"].as_i64().unwrap_or(0),
         health: health.clone(),
+        stop_signal: stop_signal.clone(),
         pod: text(r, "PodName"),
         group: group.clone(), // without a prefix, so logins saved in earlier versions still match
         group_label: group,

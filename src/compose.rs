@@ -1,5 +1,5 @@
 //! Compose projects: the ones written in Wharfkey (kept in its "stacks" folder), and the ones already
-//! running whose files are on this PC. On SSH servers, compose runs on the server itself.
+//! running whose files are on this PC. On SSH servers and agents, compose runs on the other machine.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -193,6 +193,11 @@ impl Compose {
 
     pub async fn act(&self, stack: Stack, action: String, conn: Arc<Conn>, task: Task) -> Result<()> {
         let steps = Self::check(&stack, &action)?;
+        if let Some(agent) = conn.agent() {
+            task.log(&format!("Sending the files to {}", conn.name));
+            let (yaml, env) = self.read(&stack);
+            return agent.compose(&stack.name, &yaml, &env, &action, &task).await;
+        }
         if let Some(server) = conn.server.as_ref().filter(|s| s.r#type == "ssh") {
             // The name was checked, so it is safe inside the remote commands.
             let at = format!("\"$HOME/.wharfkey/stacks/{}\"", stack.name);

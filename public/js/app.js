@@ -12,11 +12,12 @@ const PAGES = {
   apps: { title: 'Apps', icon: 'apps' },
   links: { title: 'Links', icon: 'link' },
   logins: { title: 'Logins', icon: 'key' },
-  ports: { title: 'Ports', icon: 'ports' },
-  compose: { title: 'Compose', icon: 'layers', group: 'Manage' },
+  compose: { title: 'Compose', icon: 'layers', group: 'Containers' },
   images: { title: 'Images', icon: 'box' },
   volumes: { title: 'Volumes', icon: 'database' },
   networks: { title: 'Networks', icon: 'network' },
+  machines: { title: 'Machines', icon: 'server', group: 'System' },
+  ports: { title: 'Ports', icon: 'ports' },
   activity: { title: 'Activity', icon: 'activity' },
   settings: { title: 'Settings', icon: 'settings' },
 };
@@ -25,9 +26,19 @@ let state = null; // last answer from the server
 let apps = [];
 let stats = {};
 let offline = '';
+function remembered(name) {
+  try {
+    return localStorage.getItem(name) || '';
+  } catch {
+    return ''; // storage is off
+  }
+}
 const ui = {
   page: 'apps', open: '', tab: 'overview', words: '', filter: 'all', rev: 0,
-  shown: new Set(), secretsOpen: new Set(), busy: new Map(),
+  where: remembered('where'), // the machine to look at: '' for all, 'here' for this PC, or one of the servers
+  shown: new Set(), secretsOpen: new Set(),
+  busy: new Map(), // what is being done: "app:docker:shop" -> "stop"
+  trouble: new Map(), // what did not work, shown until it is solved or tried again
   logs: { container: '', text: '', find: '', live: false },
   programs: { list: null, services: false, loading: false, error: '' },
   portCheck: { value: '', result: null },
@@ -38,7 +49,17 @@ const redraw = () => {
   ui.rev += 1;
   render();
 };
-const manager = createManagePages({ ui, state: () => state, apps: () => apps, redraw, reload: () => load(), go: (...a) => go(...a) });
+// Does this belong to the machine that is chosen in the menu?
+const LOCAL = ['podman', 'docker', 'k8s'];
+const inView = (conn) => !ui.where || (ui.where === 'here' ? LOCAL.includes(conn) : conn === ui.where);
+const seenApps = () => apps.filter((a) => inView(a.conn));
+function lookAt(where) {
+  ui.where = where;
+  localStorage.setItem('where', where);
+  manager.visited();
+  redraw();
+}
+const manager = createManagePages({ inView, lookAt, ui, state: () => state, apps: () => apps, redraw, reload: () => load(), go: (...a) => go(...a) });
 
 // ---------------------------------------------------------------------------------------------
 // Address bar: #/apps/shop opens the details of shop, so a refresh keeps your place
@@ -96,14 +117,28 @@ function plain(value, what) {
 const none = () => h('span', { class: 'faint' }, '–');
 
 function dot(status) {
-  const cls = { running: 'on', partial: 'part', starting: 'part', error: 'bad' }[status] || '';
+  const cls = { running: 'on', partial: 'part', starting: 'part', stopping: 'part', error: 'bad' }[status] || '';
   return h('span', { class: `dot ${cls}`, 'aria-hidden': 'true' });
 }
 
+// What is happening to an app at this moment, asked for here or elsewhere.
+function doing(app) {
+  return ui.busy.get(`app:${app.key}`) || (app.containers.some((c) => c.state === 'stopping') || (ui.busy.has('all') && stoppable().includes(app)) ? 'stop' : '');
+}
+
 function statusChip(app) {
+  const now = doing(app);
+  if (now) {
+    const left = app.containers.filter(isOn).length;
+    const text = { stop: app.total > 1 && left ? `Stopping, ${left} left` : 'Stopping', restart: 'Restarting', open: app.running === app.total ? 'Waiting for it' : 'Starting', start: app.total > 1 ? `Starting, ${app.running} of ${app.total}` : 'Starting' }[now];
+    return h('span', { class: 'chip part', role: 'status' }, icon('loader', 'spin'), text);
+  }
   const cls = { running: 'on', partial: 'part', starting: 'part', error: 'bad' }[app.status] || '';
   return h('span', { class: `chip ${cls}` }, statusText(app));
 }
+
+const NOT_DONE = { stop: 'Did not stop', start: 'Did not start', open: 'Did not open', restart: 'Did not restart' };
+const troubleOf = (app) => ui.trouble.get(`app:${app.key}`);
 
 function tile(iconName) {
   return h('span', { class: 'tile' }, icon(iconName));
@@ -131,14 +166,15 @@ function cpuCell(containers) {
 // Apps page
 
 function appButtons(app) {
-  const busy = ui.busy.get(`app:${app.key}`) || (app.containers.some((c) => ui.busy.has(`item:${c.id}`)) ? 'item' : '');
+  const busy = doing(app) || (app.containers.some((c) => ui.busy.has(`item:${c.id}`)) ? 'item' : '');
   const buttons = [];
   if (app.url && app.anyOn) buttons.push(link(app.url, [icon('external'), 'Open'], 'btn small open'));
   else if (app.url && app.engine !== 'k8s') {
     buttons.push(h('button', { type: 'button', class: 'btn small', disabled: Boolean(busy), title: `Start ${app.name}, then open ${app.url} once it answers`, 'data-fk': `so:${app.key}`, onclick: () => startAndOpen(app) },
       icon(busy === 'open' ? 'loader' : 'external', busy === 'open' ? 'spin' : ''), 'Start & open'));
   } else buttons.push(h('span'));
-  const action = app.anyOn ? 'stop' : 'start';
+  // While something is going on, the button stays what it was.
+  const action = { stop: 'stop', start: 'start', open: 'start' }[busy] || (app.anyOn ? 'stop' : 'start');
   buttons.push(h('button', { type: 'button', class: `btn small ${action === 'stop' ? 'danger' : 'go'}`, disabled: Boolean(busy), 'data-fk': `act:${app.key}`, onclick: () => appAction(app, action) },
     icon(busy === action ? 'loader' : action === 'stop' ? 'stop' : 'play', busy === action ? 'spin' : ''), action === 'stop' ? 'Stop' : 'Start'));
   return buttons;
@@ -156,7 +192,7 @@ function appRow(app) {
     h('span', { class: 'two-lines' },
       h('button', { type: 'button', class: 'name', 'aria-expanded': String(ui.open === app.key), 'data-fk': `row:${app.key}`, onclick: () => go('apps', ui.open === app.key ? '' : app.key) }, app.name),
       h('small', {}, `${app.place}, ${app.engine === 'k8s' ? `namespace in ${app.context}` : app.containers.length === 1 ? '1 container' : `${app.containers.length} containers`}`))),
-  h('div', { class: 'cell-status' }, statusChip(app)),
+  h('div', { class: 'cell-status' }, statusChip(app), troubleOf(app) ? h('small', { class: 'bad block', title: troubleOf(app).text }, NOT_DONE[troubleOf(app).action]) : null),
   h('div', { class: 'cell-address' },
     app.url ? h('span', { class: 'two-lines' }, link(app.url, hostOf(app.url), 'link mono'),
       app.reach === 'down' ? h('small', { class: 'warn' }, 'Not answering yet') : more > 0 ? h('small', {}, `and ${more} more`) : null) : none()),
@@ -164,13 +200,16 @@ function appRow(app) {
   h('div', { class: 'cell-actions' }, appButtons(app), pinButton(app.key, app.pinned, app.name)));
 }
 
+// What "Stop all" is about: only the machine that is shown, if one is chosen.
+const stoppable = () => seenApps().filter((a) => a.anyOn && a.engine !== 'k8s');
+
 function appsPage() {
   const byFilter = { all: () => true, running: (a) => a.anyOn, stopped: (a) => !a.anyOn };
-  const found = apps.filter((a) => appMatches(a, ui.words));
+  const found = seenApps().filter((a) => appMatches(a, ui.words));
   const shown = found.filter(byFilter[ui.filter]);
-  const on = apps.filter((a) => a.anyOn && a.engine !== 'k8s');
+  const on = stoppable();
   const label = { all: 'All', running: 'Running', stopped: 'Stopped' };
-  const bar = h('div', { class: 'toolbar' },
+  const bar = h('div', { class: 'toolbar wrap' },
     h('div', { class: 'segments', role: 'group', 'aria-label': 'Show' }, Object.keys(byFilter).map((f) => h('button', {
       type: 'button', 'aria-pressed': String(ui.filter === f), 'data-fk': `filter:${f}`,
       onclick: () => {
@@ -179,9 +218,8 @@ function appsPage() {
       },
     }, ui.filter === f ? icon('check') : null, label[f], h('span', { class: 'count' }, found.filter(byFilter[f]).length)))),
     h('span', { class: 'spacer' }),
-    on.length ? h('button', { type: 'button', class: 'btn quiet', disabled: ui.busy.has('all'), onclick: stopAll }, icon(ui.busy.has('all') ? 'loader' : 'stop', ui.busy.has('all') ? 'spin' : ''), 'Stop all') : null,
-    button('Run a container', () => manager.runDialog(), { cls: 'primary', name: 'plus' }));
-  if (!apps.length) return [empty('No apps found yet', 'Containers and workloads show up here by themselves a few seconds after you create them.')];
+    on.length ? h('button', { type: 'button', class: 'btn quiet', disabled: ui.busy.has('all'), onclick: stopAll }, icon(ui.busy.has('all') ? 'loader' : 'stop', ui.busy.has('all') ? 'spin' : ''), 'Stop all') : null);
+  if (!seenApps().length) return [empty('No apps found yet', 'Containers and workloads show up here by themselves a few seconds after you create them.')];
   return [bar, shown.length
     ? h('div', { class: 'app-list' },
       h('div', { class: 'app-head', 'aria-hidden': 'true' }, h('span', {}, 'App'), h('span', {}, 'Status'), h('span', {}, 'Address'), h('span', { title: '100% is one full processor core' }, 'Load'), h('span')),
@@ -214,6 +252,7 @@ function overviewTab(app) {
   const forwards = app.containers.flatMap((c) => (c.forwards || []).filter((f) => !f.active).map((f) => ({ c, f })));
   const parts = [];
 
+  if (troubleOf(app)) parts.push(h('div', { class: 'notice', role: 'alert' }, icon('warning'), h('div', {}, h('b', {}, NOT_DONE[troubleOf(app).action]), h('p', {}, troubleOf(app).text))));
   parts.push(h('section', {}, h('h3', {}, 'Addresses'),
     app.addresses.length ? h('ul', { class: 'rows' }, app.addresses.map((a) => addressRow(app, a)))
       : h('p', { class: 'faint' }, 'No port is published on this PC.'),
@@ -258,6 +297,7 @@ function overviewTab(app) {
 
 function containerState(c) {
   if (c.engine === 'k8s') return c.desired === 0 ? 'Scaled to 0' : `${c.ready} of ${c.desired} ready`;
+  if (c.state === 'stopping') return 'Stopping…';
   if (c.state === 'running') return `Up ${since(c.startedAt)}${c.health ? `, ${c.health}` : ''}`;
   if (isOneShot(c)) return 'One-off job, finished';
   if (failed(c)) return `Stopped with an error (exit code ${c.exitCode})`;
@@ -266,7 +306,7 @@ function containerState(c) {
 
 function containersTab(app) {
   return h('ul', { class: 'rows' }, app.containers.map((c) => {
-    const busy = ui.busy.get(`item:${c.id}`);
+    const busy = ui.busy.get(`item:${c.id}`) || (c.state === 'stopping' ? 'stop' : '');
     const on = isOn(c);
     const run = (action) => itemAction(c, action);
     return h('li', { class: 'container' },
@@ -353,8 +393,8 @@ async function removeContainer(app, c) {
   if (!await ask(`Remove ${c.name}?`, `${c.state === 'running' ? 'This container is running. ' : ''}Everything stored only inside it is lost. Named volumes are kept.`, 'Remove', { danger: true })) return undefined;
   return whileBusy(`item:${c.id}`, 'remove', async () => {
     await api('POST', '/api/containers/remove', { conn: c.conn, id: c.id });
-    toast(`Removed ${c.name}`);
     if (app.containers.length === 1) go('apps');
+    return `Removed ${c.name}`;
   });
 }
 
@@ -456,7 +496,7 @@ function linksPage() {
 // Logins page
 
 function loginsPage() {
-  const all = allLogins(state, apps);
+  const all = allLogins(ui.where ? { ...state, custom: [] } : state, seenApps());
   const rows = all.filter((r) => !ui.words || `${r.app} ${r.label} ${r.user} ${r.url}`.toLowerCase().includes(ui.words));
   if (!all.length) return state.passwords === 'never' ? empty('Logins are not shown', 'Wharfkey is set to never show passwords. You can change that in Settings.') : empty('No logins yet', 'Logins found in your containers and the ones you save show up here.');
   if (!rows.length) return empty('Nothing here', `No login matches “${ui.words}”.`);
@@ -479,7 +519,7 @@ const portAnswer = (r) => ({
 }[r.status] + (r.next ? ` Next free port: ${r.next}.` : ''));
 
 function portsPage() {
-  const all = allPorts(apps).filter((p) => p.port);
+  const all = allPorts(seenApps()).filter((p) => p.port);
   const rows = all.filter((p) => !ui.words || `${p.port} ${p.app} ${p.service} ${p.kind}`.toLowerCase().includes(ui.words));
   const pr = ui.programs;
   const programs = (pr.list || []).filter((l) => (pr.services || !l.service) && (!ui.words || `${l.port} ${l.name} ${l.cmd}`.toLowerCase().includes(ui.words)));
@@ -559,17 +599,15 @@ function setting(title, status, text, ...controls) {
   return h('div', { class: 'setting' }, h('div', {}, h('b', {}, status === null ? null : dot(status), title), text ? h('p', {}, text) : null), h('div', { class: 'controls' }, controls));
 }
 
-function settingsPage() {
+// ---------------------------------------------------------------------------------------------
+// Machines page: this PC, and the others that are managed from here
+
+function thisPc() {
   const { podman: p, docker: d, kube: k } = state;
   const working = ui.busy.get('machine');
   const machineBtn = (action, text) => h('button', { type: 'button', class: 'btn small', disabled: Boolean(working), onclick: () => machine(action) }, working === action ? icon('loader', 'spin') : null, text);
   const machineOn = p.machine && p.machine.state === 'running';
-  const own = apps.filter((a) => a.conn === 'podman' || a.conn === 'docker');
-  const theme = document.documentElement.dataset.theme || 'system';
-  const report = state.autostart.report;
-  return [
-    passwordsAndSignIn(),
-    h('section', {}, h('div', { class: 'section-head' }, h('h2', {}, 'Where apps come from'), button('Add a server', () => manager.serverDialog(), { cls: 'small' })), h('div', { class: 'panel' },
+  return h('section', {}, h('h2', {}, 'This PC'), h('div', { class: 'panel' },
       setting('Podman', p.ok ? 'running' : p.installed ? 'error' : '', !p.installed ? 'Not installed.' : p.ok ? `Running, ${p.count} containers.` : machineOn ? 'Running, but not answering. A restart usually fixes this.' : `The Podman machine is ${p.machine ? p.machine.state : 'not answering'}.`,
         p.installed && machineOn ? [machineBtn('restart', 'Restart'), machineBtn('stop', 'Stop')] : p.installed ? machineBtn('start', 'Start') : null),
       setting('Docker', d.available && !d.isPodman ? (d.ok ? 'running' : 'error') : '', d.available && d.isPodman ? 'Podman answers Docker’s address on this PC, so its containers are listed once, under Podman.'
@@ -579,12 +617,44 @@ function settingsPage() {
         : k.installed === null || k.loading ? 'Checking…' : !k.contexts.length ? 'kubectl is installed, but no cluster is set up yet.' : 'Local clusters are on by default. Turn on a remote one only if you mean to: Stop scales its workloads to 0.'),
       k.installed && k.contexts.length ? h('div', { class: 'setting-list' },
         k.contexts.map((c) => h('div', {}, toggle(c.enabled, `${c.name} (${c.local ? 'local' : 'remote'})`, (ev) => kubeContext(c, ev.target.checked), `ctx:${c.name}`), c.error ? h('small', { class: 'bad block' }, c.error) : null)),
-        toggle(k.showSystemNamespaces, 'Show system namespaces', (ev) => save('PUT', '/api/settings/kube', { showSystemNamespaces: ev.target.checked }), 'sys-ns')) : null,
-      state.servers.map((s) => setting(s.name, s.ok ? 'running' : s.status.pending ? 'starting' : 'error', `${{ ssh: 'SSH', tls: 'Docker with certificates', tcp: 'Open Docker port' }[s.type]} to ${s.user ? `${s.user}@` : ''}${s.host}${s.port ? `:${s.port}` : ''}. ${s.ok ? `${s.status.name} ${s.status.version}, ${s.count} containers.` : s.status.reason}`,
-        button('Disconnect', async () => {
-          if (await ask(`Disconnect ${s.name}?`, 'Wharfkey no longer shows it. Nothing on the server changes.', 'Disconnect')) save('DELETE', '/api/servers', { conn: s.conn });
-        }, { cls: 'small' }))))),
+        toggle(k.showSystemNamespaces, 'Show system namespaces', (ev) => save('PUT', '/api/settings/kube', { showSystemNamespaces: ev.target.checked }), 'sys-ns')) : null));
+}
 
+const WAY = { agent: 'Wharfkey agent on', ssh: 'SSH to', tls: 'Docker with certificates on', tcp: 'Open Docker port on' };
+
+function machineCard(s) {
+  const own = state.items.filter((c) => c.conn === s.conn);
+  const on = own.filter((c) => c.state === 'running');
+  const [cls, word] = s.ok ? ['on', 'Connected'] : s.status.pending ? ['', 'Connecting'] : ['bad', 'Not reachable'];
+  return h('article', { class: 'machine' },
+    h('div', { class: 'link-head' }, tile('server'), h('span', { class: 'two-lines' }, h('b', {}, s.name),
+      h('small', {}, `${WAY[s.type]} ${s.user ? `${s.user}@` : ''}${s.host}${s.port ? `:${s.port}` : ''}`)), h('span', { class: `chip ${cls}` }, word)),
+    s.ok ? h('dl', {}, h('dt', {}, 'Engine'), h('dd', {}, `${s.status.name} ${s.status.version}`), h('dt', {}, 'Running'), h('dd', {}, `${on.length} of ${own.length} containers`), h('dt', {}, 'Load'), h('dd', {}, cpuCell(on)))
+      : h('p', { class: s.status.pending ? 'faint' : 'warn' }, s.status.reason),
+    h('div', { class: 'machine-actions' }, button('Show its apps', () => {
+      lookAt(s.conn);
+      go('apps');
+    }, { cls: 'small tonal', disabled: !s.ok }), button('Disconnect', async () => {
+      if (await ask(`Disconnect ${s.name}?`, s.type === 'agent' ? 'Wharfkey no longer shows it, and the agent there no longer lets this PC in. Its containers keep running.' : 'Wharfkey no longer shows it. Nothing on the server changes.', 'Disconnect')) save('DELETE', '/api/servers', { conn: s.conn });
+    }, { cls: 'small quiet' })));
+}
+
+function machinesPage() {
+  const found = state.servers.filter((s) => !ui.words || `${s.name} ${s.host}`.toLowerCase().includes(ui.words));
+  return [
+    h('section', {}, h('h2', {}, 'Other machines'), state.servers.length
+      ? found.length ? h('div', { class: 'machine-grid' }, found.map(machineCard)) : h('p', { class: 'faint' }, 'No machine matches.')
+      : empty('Only this PC so far', 'Manage the containers of your other machines from here too. You get one command with a unique code; run it on the other machine, and it shows up by itself.', button('Add a machine', () => manager.machineDialog(), { cls: 'primary', name: 'plus' }))),
+    ui.words ? null : thisPc(),
+  ].filter(Boolean);
+}
+
+function settingsPage() {
+  const own = apps.filter((a) => a.conn === 'podman' || a.conn === 'docker');
+  const theme = document.documentElement.dataset.theme || 'system';
+  const report = state.autostart.report;
+  return [
+    passwordsAndSignIn(),
     h('section', {}, h('h2', {}, 'When I sign in to Windows'), h('div', { class: 'panel' },
       h('div', { class: 'setting-list first' },
         state.startup.supported ? toggle(state.startup.on, 'Start Wharfkey', (ev) => save('PUT', '/api/settings/startup', { on: ev.target.checked }), 'auto:wharfkey') : null,
@@ -690,9 +760,16 @@ async function signOut() {
 }
 
 function sidebar() {
-  const counts = { apps: apps.length, links: state.custom.length, logins: allLogins(state, apps).length, activity: state.jobs.filter((j) => j.status === 'running').length };
-  paint($('#nav'), JSON.stringify([ui.page, counts]), () => Object.entries(PAGES).map(([id, p]) => [p.group ? h('h2', {}, p.group) : null, h('a', { href: `#/${id}`, 'aria-current': ui.page === id ? 'page' : null, 'data-fk': `nav:${id}` },
-    icon(p.icon, '', ui.page === id), h('span', {}, p.title), counts[id] ? h('span', { class: 'count' }, counts[id]) : null)]));
+  const lost = state.servers.filter((s) => !s.ok && !s.status.pending).length;
+  const counts = { apps: seenApps().length, links: state.custom.length, logins: allLogins(ui.where ? { ...state, custom: [] } : state, seenApps()).length, machines: lost || (state.servers.length && state.servers.length + 1), activity: state.jobs.filter((j) => j.status === 'running').length };
+  paint($('#nav'), JSON.stringify([ui.page, counts, lost]), () => Object.entries(PAGES).map(([id, p]) => [p.group ? h('h2', {}, p.group) : null, h('a', { href: `#/${id}`, 'aria-current': ui.page === id ? 'page' : null, 'data-fk': `nav:${id}` },
+    icon(p.icon, '', ui.page === id), h('span', {}, p.title), counts[id] ? h('span', { class: `count${id === 'machines' && lost ? ' alert' : ''}`, title: id === 'machines' && lost ? `${lost} not reachable` : null }, counts[id]) : null)]));
+
+  const machines = [['', 'All machines'], ['here', 'This PC'], ...state.servers.map((s) => [s.conn, s.name])];
+  if (!machines.some(([where]) => where === ui.where)) lookAt('');
+  $('#machine-bar').hidden = !state.servers.length;
+  paint($('#machine-bar'), JSON.stringify([machines, ui.where]), () => [icon(ui.where && ui.where !== 'here' ? 'server' : 'pc'),
+    h('select', { 'aria-label': 'Machine to look at', 'data-fk': 'where', onchange: (ev) => lookAt(ev.target.value) }, options(machines, ui.where))]);
 
   const pins = [
     ...apps.filter((a) => a.pinned).map((a) => ({ name: a.name, icon: a.icon, url: a.anyOn ? a.url : '', key: a.key, status: a.status })),
@@ -709,7 +786,10 @@ function sidebar() {
     k.installed && k.contexts.some((c) => c.enabled) && ['Kubernetes', k.contexts.some((c) => c.enabled && c.error) ? 'error' : 'running', k.contexts.some((c) => c.enabled && c.error) ? 'needs attention' : 'connected'],
     ...state.servers.map((s) => [s.name, s.ok ? 'running' : s.status.pending ? 'starting' : 'error', s.ok ? 'connected' : s.status.pending ? 'connecting' : 'not reachable']),
   ].filter(Boolean);
-  paint($('#engines'), JSON.stringify([engines, state.signIn]), () => [engines.map(([name, status, text]) => h('a', { href: '#/settings' }, dot(status), `${name} ${text}`)),
+  // With many machines, only the ones that need attention are named.
+  const trouble = engines.filter(([, status]) => status !== 'running');
+  const shown = engines.length < 4 ? engines : trouble.length ? trouble : [['All machines', 'running', 'connected']];
+  paint($('#engines'), JSON.stringify([shown, state.signIn]), () => [shown.map(([name, status, text]) => h('a', { href: '#/machines' }, dot(status), h('span', {}, `${name} ${text}`))),
     state.signIn ? button('Sign out', signOut, { cls: 'small quiet', name: 'signout' }) : null]);
 }
 
@@ -730,7 +810,7 @@ function banner() {
 }
 
 function subtitle() {
-  const own = state.items.filter((c) => c.engine !== 'k8s');
+  const own = state.items.filter((c) => c.engine !== 'k8s' && inView(c.conn));
   switch (ui.page) {
     case 'apps': return `${own.filter((c) => c.state === 'running').length} of ${own.length} containers running`;
     case 'links': return 'Your own addresses, with their logins';
@@ -740,7 +820,9 @@ function subtitle() {
     case 'images': return 'Pull, store and clean up';
     case 'volumes': return 'Data that outlives its container';
     case 'networks': return 'Which containers can reach each other';
+    case 'machines': return 'This PC, and the others you manage from here';
     case 'activity': return 'Tasks since Wharfkey was started';
+    case 'settings': return 'Passwords, sign-in, what starts by itself, and backup';
     default: return '';
   }
 }
@@ -752,10 +834,13 @@ function render() {
   $('#title').textContent = PAGES[ui.page].title;
   $('#subtitle').textContent = subtitle();
   $('#search-bar').hidden = ui.page === 'settings' || ui.page === 'activity';
-  $('#add-link').hidden = ui.page !== 'links';
+  // The main thing to do on a page is always in the same place.
+  const action = { apps: ['Run a container', () => manager.runDialog()], links: ['Add link', () => editLink(null)], compose: ['New project', () => manager.stackDialog(null)], machines: ['Add a machine', () => manager.machineDialog()] }[ui.page];
+  $('#main-action').hidden = !action;
+  paint($('#main-action'), ui.page, () => (action ? button(action[0], action[1], { cls: 'primary', name: 'plus' }) : []));
   document.title = `${PAGES[ui.page].title} · Wharfkey`;
 
-  const pages = { apps: appsPage, links: linksPage, logins: loginsPage, ports: portsPage, settings: settingsPage, ...manager.pages };
+  const pages = { apps: appsPage, links: linksPage, logins: loginsPage, ports: portsPage, machines: machinesPage, settings: settingsPage, ...manager.pages };
   const signature = JSON.stringify([ui.page, ui.rev, state]);
   $('#page').className = `page-${ui.page}`;
   paint($('#page'), signature, () => pages[ui.page]());
@@ -791,20 +876,50 @@ function ref(c) {
 
 const groupRef = (app) => (app.conn === 'k8s' ? { conn: 'k8s', context: app.context, namespace: app.namespace } : { conn: app.conn, group: app.key });
 
+let asked = 0; // questions so far,
+let drawn = 0; // the newest one that was answered,
+let waiting = 0; // and how many are still open
+
 async function load() {
+  asked += 1;
+  const turn = asked;
+  let next = null;
+  let problem = '';
+  waiting += 1;
   try {
-    state = await api('GET', '/api/state');
-    offline = '';
-    apps = buildApps(state);
+    next = await api('GET', '/api/state');
   } catch (e) {
     if (e.status === 401) return pass(load); // signed out, or the server was restarted
-    offline = e.message;
+    problem = e.message;
+  } finally {
+    waiting -= 1;
+  }
+  if (turn < drawn) return undefined; // an older answer that came late: what is shown is newer
+  drawn = turn;
+  offline = problem;
+  if (next) {
+    state = next;
+    apps = buildApps(state);
+    // A problem that solved itself is no longer worth a warning.
+    for (const app of apps) if (troubleOf(app) && !ui.busy.has(`app:${app.key}`) && (troubleOf(app).action === 'stop' ? !app.anyOn : app.status === 'running')) ui.trouble.delete(`app:${app.key}`);
   }
   return render();
 }
 
+// While something is going on, look every second, so the page shows how far it is.
+let following = false;
+async function follow() {
+  if (following) return;
+  following = true;
+  while (ui.busy.size) {
+    await new Promise((r) => { setTimeout(r, 1000); });
+    if (ui.busy.size && !waiting) await load();
+  }
+  following = false;
+}
+
 async function loadStats() {
-  if (ui.page !== 'apps' || !state || !state.items.some((c) => c.state === 'running' && c.engine !== 'k8s')) return;
+  if (!['apps', 'machines'].includes(ui.page) || !state || !state.items.some((c) => c.state === 'running' && c.engine !== 'k8s')) return;
   stats = await api('GET', '/api/stats').catch(() => ({}));
   fillStats();
 }
@@ -819,31 +934,38 @@ async function save(method, path, body) {
   await load();
 }
 
+// work() returns the message to show. First the list is read again, then the message comes, so the two
+// never say different things.
 async function whileBusy(key, value, work) {
   ui.busy.set(key, value);
+  ui.trouble.delete(key);
   redraw();
+  follow();
+  let message = '';
+  let problem = '';
   try {
-    return await work();
+    message = await work();
   } catch (e) {
-    toast(e.message, true);
-    return undefined;
-  } finally {
-    ui.busy.delete(key);
-    ui.rev += 1;
-    await load();
+    problem = e.message;
   }
+  await load();
+  ui.busy.delete(key);
+  if (problem) ui.trouble.set(key, { action: value, text: problem });
+  redraw();
+  if (problem) toast(problem, true);
+  else if (message) toast(message);
 }
 
 const DONE = { start: 'Started', stop: 'Stopped', restart: 'Restarted' };
 
 const appAction = (app, action) => whileBusy(`app:${app.key}`, action, async () => {
   await api('POST', '/api/action', { ...groupRef(app), scope: 'group', action });
-  toast(`${DONE[action]} ${app.name}`);
+  return `${DONE[action]} ${app.name}`;
 });
 
 const itemAction = (c, action) => whileBusy(`item:${c.id}`, action, async () => {
   await api('POST', '/api/action', { ...ref(c), scope: 'item', action });
-  toast(`${DONE[action]} ${c.service}`);
+  return `${DONE[action]} ${c.service}`;
 });
 
 const machine = async (action) => {
@@ -851,23 +973,27 @@ const machine = async (action) => {
   if (action !== 'start' && state.podman.ok && !await ask(`${word} Podman?`, 'Every running Podman container stops.', word)) return undefined;
   return whileBusy('machine', action, async () => {
     await api('POST', `/api/machine/${action}`);
-    toast(`${DONE[action]} Podman`);
+    return `${DONE[action]} Podman`;
   });
 };
 
 const forward = (c, f) => whileBusy(`fwd:${f.key}`, 'start', async () => {
   const r = await api('POST', '/api/k8s/forward', { context: c.context, namespace: c.namespace, service: f.service, port: f.port });
-  toast(`${f.service}:${f.port} is now on localhost:${r.localPort}`);
+  return `${f.service}:${f.port} is now on localhost:${r.localPort}`;
 });
 
 async function stopAll() {
-  const on = apps.filter((a) => a.anyOn && a.engine !== 'k8s');
-  if (!on.length || !await ask(`Stop ${on.length === 1 ? on[0].name : `${on.length} apps`}?`, on.length === 1 ? 'You can start it again at any time.' : on.map((a) => a.name).join('\n'), 'Stop')) return undefined;
+  const on = stoppable();
+  const full = (a) => (state.servers.length ? `${a.name} on ${a.place}` : a.name);
+  if (!on.length || !await ask(`Stop ${on.length === 1 ? full(on[0]) : `${on.length} apps`}?`, on.length === 1 ? 'You can start it again at any time.' : on.map(full).join('\n'), 'Stop')) return undefined;
   return whileBusy('all', 'stop', async () => {
     const problems = [];
-    for (const app of on) await api('POST', '/api/action', { ...groupRef(app), scope: 'group', action: 'stop' }).catch((e) => problems.push(`${app.name}: ${e.message}`));
+    await Promise.all(on.map((app) => api('POST', '/api/action', { ...groupRef(app), scope: 'group', action: 'stop' }).catch((e) => {
+      problems.push(`${app.name}: ${e.message}`);
+      ui.trouble.set(`app:${app.key}`, { action: 'stop', text: e.message });
+    })));
     if (problems.length) throw new Error(problems.join('\n'));
-    toast('Stopped all apps');
+    return on.length === 1 ? `Stopped ${full(on[0])}` : `Stopped ${on.length} apps`;
   });
 }
 
@@ -890,7 +1016,7 @@ function startAndOpen(app) {
         await new Promise((resolve) => { setTimeout(resolve, 1000); });
       }
       if (tab && !tab.closed) tab.location.replace(url);
-      toast(tab ? `Opened ${app.name}` : `${app.name} is ready. The browser blocked the new tab, so use Open.`, !tab);
+      return tab ? `Opened ${app.name}` : `${app.name} is ready. The browser blocked the new tab, so use Open.`;
     } catch (e) {
       if (tab) tab.close();
       throw e;
@@ -989,8 +1115,20 @@ $('#search').addEventListener('input', (ev) => {
   ui.words = ev.target.value.trim().toLowerCase();
   redraw();
 });
-$('#add-link').addEventListener('click', () => editLink(null));
-$('#add-link').prepend(icon('plus'));
+// On a wide window the menu can be made small; theme.js remembers that before the page is drawn.
+function drawFold() {
+  const small = document.documentElement.classList.contains('rail');
+  const text = small ? 'Show the whole menu' : 'Make the menu small';
+  $('#fold').replaceChildren(icon(small ? 'unfold' : 'fold'));
+  $('#fold').title = text;
+  $('#fold').setAttribute('aria-label', text);
+}
+$('#fold').addEventListener('click', () => {
+  localStorage.setItem('menu', document.documentElement.classList.contains('rail') ? 'large' : 'small');
+  window.dispatchEvent(new Event('menu-size'));
+  drawFold();
+});
+drawFold();
 $('#search-bar').prepend(icon('search'));
 
 // On a narrow window the sidebar slides in over the page.
@@ -1025,6 +1163,6 @@ pass(async () => {
   await load();
   await loadStats();
   setInterval(() => {
-    if (!document.hidden && $('#gate').hidden) load().then(loadStats);
+    if (!document.hidden && $('#gate').hidden && !waiting) load().then(loadStats);
   }, 5000);
 });

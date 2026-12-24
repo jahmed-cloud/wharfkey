@@ -124,7 +124,12 @@ button, input, select, textarea { font: inherit; color: inherit; }
   scrollbar-width: thin;
 }
 .sidebar a { display: flex; align-items: center; color: var(--muted); text-decoration: none; }
-.brand { gap: 12px; padding: 4px 12px 8px; font-size: 20px; font-weight: 500; }
+.brand-row { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 4px 0; }
+.brand { gap: 12px; padding: 4px 12px; font-size: 20px; font-weight: 500; }
+/* Which machine the pages are about */
+.machine-bar { display: flex; align-items: center; gap: 12px; height: 48px; flex: none; margin: 0 0 4px; padding: 0 0 0 14px; border-radius: 12px; background: var(--surface-high); color: var(--muted); }
+.machine-bar svg { width: 22px; height: 22px; }
+.machine-bar select { flex: 1; height: 100%; padding: 0 36px 0 0; border: 0; outline-offset: -2px; font-weight: 500; }
 .sidebar .brand { color: var(--text); }
 nav, .pinned { display: flex; flex-direction: column; }
 nav h2, .pinned h2 { padding: 16px 16px 6px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--muted); }
@@ -134,6 +139,7 @@ nav a, .pinned a { gap: 12px; height: 44px; flex: none; padding: 0 20px 0 14px; 
 nav a svg, .pinned a svg { width: 22px; height: 22px; }
 nav a span:not(.count, .dot, .ripple), .pinned a span:not(.dot, .ripple) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 nav a[aria-current] { background: var(--secondary-container); color: var(--on-secondary-container); }
+.count.alert { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--bad); color: var(--on-bad); line-height: 20px; text-align: center; }
 .pinned:empty { display: none; }
 .engines { margin-top: auto; display: flex; flex-direction: column; gap: 2px; padding-top: 8px; }
 .engines a { gap: 10px; padding: 4px 16px; font-size: 12px; line-height: 16px; border-radius: 12px; }
@@ -314,6 +320,8 @@ option { background: var(--surface-lowest); color: var(--text); }
 }
 .choice input:checked { border-color: var(--primary); background: radial-gradient(circle, var(--primary) 0 5px, transparent 5.6px); }
 
+.notice { display: flex; gap: 12px; margin-top: 16px; padding: 12px 14px; border-radius: 12px; background: var(--bad-container); color: var(--on-bad-container); white-space: pre-line; overflow-wrap: anywhere; }
+
 /* Small signs ---------------------------------------------------------------------------------------- */
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--outline); }
 .dot.on { background: var(--good); border-color: var(--good); }
@@ -331,6 +339,7 @@ option { background: var(--surface-lowest); color: var(--text); }
   font-weight: 500;
   white-space: nowrap;
 }
+.chip svg { width: 14px; height: 14px; margin: 0 6px 0 -4px; }
 .chip.on { background: var(--good-container); color: var(--on-good-container); }
 .chip.part { background: var(--warn-container); color: var(--on-warn-container); }
 .chip.bad { background: var(--bad-container); color: var(--on-bad-container); }
@@ -478,6 +487,24 @@ details dl { margin-top: 8px; }
 .link-head .icon-btn { margin-left: -12px; }
 .link-card dl, .link-card .notes { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
 
+/* Machines ------------------------------------------------------------------------------------------------- */
+.machine-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 12px; }
+.machine { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface-lowest); }
+.machine b { font-size: 16px; line-height: 22px; }
+.machine dl { grid-template-columns: 76px minmax(0, 1fr); }
+.machine dd { min-height: 26px; }
+.machine-actions { display: flex; gap: 8px; margin-top: auto; }
+.step { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 16px; }
+.step > div { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.step h3 { padding-top: 6px; font-size: 16px; }
+.step-number { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--primary-container); color: var(--on-primary-container); font-weight: 500; }
+.step .segments { align-self: flex-start; }
+.command-box { display: flex; align-items: flex-end; gap: 12px; padding: 14px 14px 14px 16px; border-radius: 12px; background: var(--surface-highest); }
+.command-text { flex: 1; min-width: 0; max-height: 120px; overflow: auto; line-height: 19px; overflow-wrap: anywhere; user-select: all; }
+.step details > :not(summary) { margin-top: 12px; }
+.step .port-check .field { flex: 0 1 240px; }
+.step .port-check input { width: 100%; }
+
 /* Tables --------------------------------------------------------------------------------------------------- */
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
@@ -590,19 +617,24 @@ dialog h2 { font-size: 24px; font-weight: 400; line-height: 32px; letter-spacing
 }
 @keyframes from-right { from { transform: translateX(60px); opacity: 0; } }
 
-/* Navigation rail: icons with a short word below */
-@media (min-width: 761px) and (max-width: 1239px) {
-  body { grid-template-columns: 92px minmax(0, 1fr); }
-  .sidebar { padding: 12px 6px; gap: 4px; }
-  .brand { justify-content: center; padding: 4px 0 8px; }
-  .brand span, .pinned, .engines a, nav h2 { display: none; }
-  .sidebar { scrollbar-width: none; }
-  nav { gap: 6px; }
-  .sidebar nav a { flex-direction: column; justify-content: center; gap: 2px; height: 52px; padding: 0; border-radius: 16px; font-size: 11px; line-height: 14px; }
-  nav a span:not(.count, .dot, .ripple) { flex: none; max-width: 100%; }
-  nav .count { position: absolute; top: 3px; left: calc(50% + 8px); min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--surface-highest); font-size: 10px; line-height: 16px; text-align: center; }
-  .engines .btn { align-self: center; margin: 0; padding: 0 8px; font-size: 11px; }
+/* The small menu: icons with a short word below. theme.js decides when. */
+@media (min-width: 761px) {
+  .rail body { grid-template-columns: 92px minmax(0, 1fr); }
+  .rail .sidebar { padding: 12px 6px; gap: 4px; scrollbar-width: none; }
+  .rail .brand-row { flex-direction: column; gap: 4px; padding: 4px 0 6px; }
+  .rail .brand { padding: 0; }
+  .rail :is(.brand span, .pinned, .engines a) { display: none; }
+  .rail nav { gap: 4px; }
+  .rail nav h2 { height: 1px; margin: 6px 18px; padding: 0; background: var(--line); font-size: 0; }
+  .rail nav a { flex-direction: column; justify-content: center; gap: 2px; height: 52px; padding: 0; border-radius: 16px; font-size: 11px; line-height: 14px; }
+  .rail nav a span:not(.count, .dot, .ripple) { flex: none; max-width: 100%; }
+  .rail nav .count { position: absolute; top: 3px; left: calc(50% + 8px); min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--surface-highest); font-size: 10px; line-height: 16px; text-align: center; }
+  .rail nav .count.alert { background: var(--bad); }
+  .rail .machine-bar { flex-direction: column; gap: 0; height: 52px; margin: 0; padding: 4px 0 0; border-radius: 16px; }
+  .rail .machine-bar select { width: 100%; height: 22px; padding: 0 4px; background: none; font-size: 11px; text-align: center; }
+  .rail .engines .btn { align-self: center; margin: 0; padding: 0 8px; font-size: 11px; }
 }
+@media (max-width: 1239px) { #fold { display: none; } }
 @media (max-width: 1100px) {
   .app-head { display: none; }
   .app-row { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 16px; }
@@ -626,6 +658,12 @@ dialog h2 { font-size: 24px; font-weight: 400; line-height: 32px; letter-spacing
   .body { padding: 0 16px 40px; }
   .banner { margin: 0 16px 12px; flex-wrap: wrap; }
   .setting { flex-wrap: wrap; gap: 12px; }
+  .machine-grid { grid-template-columns: minmax(0, 1fr); }
+  .command-box { flex-direction: column; align-items: stretch; }
+  .step { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .step .segments { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .command-text { max-height: none; }
+  .step .segments button { flex: none; padding: 0 12px; }
   .toolbar { flex-wrap: wrap; }
   .gate { padding: 0; }
   .gate-box { min-height: 100vh; padding: 24px 20px; border-radius: 0; }

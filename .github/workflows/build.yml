@@ -4,6 +4,11 @@ on:
     branches: [main, rust]
   pull_request:
   workflow_dispatch:
+    inputs:
+      quick:
+        description: Only the tests, without building the programs
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -40,7 +45,25 @@ jobs:
           git fetch --depth 1 origin tag v1.0.2
           mkdir package && git archive v1.0.2 | tar x -C package
           node test/parity/run.mjs "node package/server.js" "target/debug/wharfkey serve"
+      - name: Start and stop real projects
+        if: runner.os == 'Linux'
+        run: |
+          node test/stop.mjs target/debug/wharfkey docker
+          node test/stop.mjs target/debug/wharfkey podman
+      - name: Manage a real Docker through an agent
+        if: runner.os == 'Linux'
+        run: node test/agent.mjs target/debug/wharfkey
+      - name: The agent as a service
+        if: runner.os == 'Linux'
+        run: |
+          cp target/debug/wharfkey /tmp/wharfkey && cd /tmp
+          sudo ./wharfkey agent startup on --home "/tmp/agent home"
+          for i in 1 2 3 4 5 6; do sudo ./wharfkey agent status --home "/tmp/agent home" | grep "is running" && break; sleep 2; done
+          systemctl is-enabled wharfkey-agent && systemctl is-active wharfkey-agent
+          sudo ./wharfkey agent startup off --home "/tmp/agent home"
+          if systemctl is-active wharfkey-agent; then echo "It still runs"; exit 1; fi
   build:
+    if: ${{ !inputs.quick }}
     strategy:
       fail-fast: false
       matrix:
@@ -109,7 +132,7 @@ jobs:
           cp programs/linux-arm64/wharfkey release/wharfkey-linux-arm64
           cp programs/darwin-arm64/wharfkey release/wharfkey-macos-arm64
           cp programs/darwin-x64/wharfkey release/wharfkey-macos-x64
-          cp Install-Wharfkey.cmd release/
+          cp Install-Wharfkey.cmd install/install-agent.sh install/install-agent.ps1 release/
           cd release && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
@@ -158,6 +181,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./test/module.ps1 -Module ./module/Wharfkey
+      - name: The command that adds a machine
+        run: node test/join.mjs release
       - name: One-click installer, twice
         if: runner.os == 'Windows'
         shell: pwsh

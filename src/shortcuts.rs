@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use crate::util::{run, Error, Result};
 
 const FILE: &str = "Wharfkey.lnk";
+const AGENT: &str = "Wharfkey agent.lnk";
 
 /// Values travel in environment variables, so no path can be mistaken for a command.
 const CREATE: &str = "
@@ -27,6 +28,13 @@ pub struct Shortcuts {
     home: PathBuf,
     port: u16,
     folders: Mutex<Option<Folders>>,
+}
+
+fn remove(file: &Path) -> Result<()> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 async fn powershell(script: &str, env: &[(&str, String)]) -> crate::util::Ran {
@@ -58,13 +66,17 @@ impl Shortcuts {
     }
 
     async fn create(&self, folder: &Path, extra: &str) -> Result<()> {
+        self.write(&folder.join(FILE), format!("--home \"{}\" --port {}{extra}", self.home.display(), self.port)).await
+    }
+
+    async fn write(&self, file: &Path, args: String) -> Result<()> {
         std::fs::create_dir_all(&self.home)?;
         let show = |p: &Path| p.to_string_lossy().into_owned();
         let env = [
-            ("WK_FILE", show(&folder.join(FILE))),
+            ("WK_FILE", show(file)),
             ("WK_TARGET", show(&std::env::current_exe()?)),
             ("WK_HOME", show(&self.home)),
-            ("WK_ARGS", format!("--home \"{}\" --port {}{extra}", show(&self.home), self.port)),
+            ("WK_ARGS", args),
         ];
         let r = powershell(CREATE, &env).await;
         if r.code == 0 { Ok(()) } else { Err(Error::new(crate::util::first(r.err.trim().into(), "Windows could not create the shortcut"))) }
@@ -86,10 +98,13 @@ impl Shortcuts {
         if on {
             return self.create(&f.startup, " --sign-in").await;
         }
-        match std::fs::remove_file(f.startup.join(FILE)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
+        remove(&f.startup.join(FILE))
+    }
+
+    /// The agent (agent.rs), which remembers its own port.
+    pub async fn set_agent_startup(&self, on: bool) -> Result<()> {
+        let file = self.find().await?.startup.join(AGENT);
+        if on { self.write(&file, format!("agent --quiet --home \"{}\"", self.home.display())).await } else { remove(&file) }
     }
 }
 
@@ -116,6 +131,10 @@ mod tests {
         let lines: Vec<&str> = r.out.lines().collect();
         assert_eq!(lines[0].to_lowercase(), std::env::current_exe().unwrap().to_string_lossy().to_lowercase());
         assert_eq!(lines[1], format!("--home \"{}\" --port 9005 --sign-in", s.home.display()));
+        s.set_agent_startup(true).await.unwrap();
+        assert!(folders.startup.join(AGENT).exists());
+        s.set_agent_startup(false).await.unwrap();
+        assert!(!folders.startup.join(AGENT).exists() && folders.startup.join(FILE).exists());
         s.set_startup(false).await.unwrap();
         assert_eq!(s.startup().await["on"], false);
     }

@@ -3,3 +3,4 @@
 *.ico binary
 # cmd.exe needs Windows line endings, also in downloads
 *.cmd -text
+*.sh text eol=lf

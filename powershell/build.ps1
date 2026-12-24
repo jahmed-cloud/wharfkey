@@ -31,7 +31,7 @@ New-ModuleManifest -Path (Join-Path $module 'Wharfkey.psd1') -RootModule 'Wharfk
     -Guid '6d0f3c52-9b1e-4f0a-8a57-2f6f0c7b9e41' -Author $package.author -CompanyName $package.author -Copyright "(c) $($package.author)" `
     -Description "$($package.description) Start it with Start-Wharfkey." `
     -PowerShellVersion '5.1' -CompatiblePSEditions Desktop, Core `
-    -FunctionsToExport 'Start-Wharfkey', 'Stop-Wharfkey', 'Get-Wharfkey', 'New-WharfkeyShortcut' -CmdletsToExport @() -VariablesToExport @() -AliasesToExport @() `
+    -FunctionsToExport 'Start-Wharfkey', 'Stop-Wharfkey', 'Get-Wharfkey', 'New-WharfkeyShortcut', 'Start-WharfkeyAgent', 'Stop-WharfkeyAgent' -CmdletsToExport @() -VariablesToExport @() -AliasesToExport @() `
     -Tags 'Docker', 'Podman', 'Kubernetes', 'Compose', 'Containers', 'Dashboard', 'Windows', 'Linux', 'MacOS' -ProjectUri 'https://github.com/jahmed-cloud/wharfkey' `
     -LicenseUri 'https://github.com/jahmed-cloud/wharfkey/blob/main/LICENSE' `
     -ReleaseNotes "https://github.com/jahmed-cloud/wharfkey/releases/tag/v$($package.version)"

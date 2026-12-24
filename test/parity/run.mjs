@@ -259,8 +259,9 @@ async function transcript(commandLine) {
     server.kill();
     e.close();
   }
-  note('asked of the engine', 0, e.seen);
-  note('asked of the tools', 0, fs.readFileSync(calls, 'utf8').replaceAll(temp, '(temp)').replace(/-port \d+|\d+:(\d+) --address/g, '(free):$1 --address').split('\n'));
+  // How apps are stopped is better than in version 1 (see stop_all in src/util.rs), so only the result is compared.
+  note('asked of the engine', 0, e.seen.filter((s) => !/\/stop$/.test(s.call)));
+  note('asked of the tools', 0, fs.readFileSync(calls, 'utf8').replaceAll(temp, '(temp)').replace(/-port \d+|\d+:(\d+) --address/g, '(free):$1 --address').split('\n').filter((l) => !/^podman (pod )?stop /.test(l)));
   const files = {};
   for (const f of ['vault.json', 'settings.json']) { files[f] = JSON.parse(fs.readFileSync(path.join(ctx.home, f), 'utf8')); }
   if (files['settings.json'].login) Object.assign(files['settings.json'].login, { salt: '(salt)', hash: '(hash)' });

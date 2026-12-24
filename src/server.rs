@@ -166,7 +166,7 @@ pub async fn serve(home: &Path, port: u16) -> Result<()> {
     Ok(())
 }
 
-async fn asked_to_stop() {
+pub async fn asked_to_stop() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};

@@ -1,4 +1,4 @@
-//! All engines Wharfkey can manage: Podman and Docker on this PC, and Docker on other servers.
+//! All engines Wharfkey can manage: Podman and Docker on this PC, and those on other machines.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use regex_lite::Regex;
 use serde_json::{json, Value};
 
-use crate::client::{parse_host, target_of, Client, Target};
+use crate::agent::{self, Link};
+use crate::client::{parse_host, target_of, Client, Io, Target};
 use crate::docker::{Docker, Listing, Status};
 use crate::manage::Manager;
 use crate::store::{Server, Store};
@@ -28,12 +29,14 @@ pub struct Conn {
     pub docker: Docker,
     pub manage: Manager,
     client: Arc<Client>,
+    agent: Option<Arc<Link>>,
     last: Mutex<(Listing, i64)>, // servers only: what was seen, and when
     busy: AtomicBool,
 }
 
 impl Conn {
     fn new(conn: &str, name: &str, kind: Kind, target: Target, server: Option<Server>, endpoint: &str) -> Conn {
+        let agent = if let Target::Agent(link) = &target { Some(link.clone()) } else { None };
         let client = Arc::new(Client::new(target));
         let host = server.as_ref().map(|s| s.host.clone()).unwrap_or_default();
         let waiting = Listing { status: Status { reason: "Connecting…".into(), pending: true, ..Status::default() }, ..Listing::default() };
@@ -45,13 +48,39 @@ impl Conn {
             manage: Manager::new(client.clone(), kind == Kind::Podman && cfg!(windows)),
             server,
             client,
+            agent,
             last: Mutex::new((waiting, 0)),
             busy: AtomicBool::new(false),
         }
     }
 
-    fn to_server(server: &Server) -> Conn {
-        Conn::new(&format!("srv-{}", server.id), &server.name, Kind::Server, target_of(server), Some(server.clone()), &format!("{}://{}", server.r#type, server.host))
+    /// Podman and Docker on this PC.
+    pub fn here() -> (Arc<Conn>, Arc<Conn>) {
+        let usual = if cfg!(windows) { "npipe:////./pipe/docker_engine" } else { "unix:///var/run/docker.sock" };
+        let from_env = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+        let local = from_env("PORTAL_DOCKER_HOST").or_else(|| from_env("DOCKER_HOST")).unwrap_or_else(|| usual.into());
+        let podman = Conn::new("podman", "Podman", Kind::Podman, Target::Podman, None, "");
+        let docker = Conn::new("docker", "Docker", Kind::Docker, parse_host(&local), None, &local);
+        (Arc::new(podman), Arc::new(docker))
+    }
+
+    /// A bare connection to the engine, to pass on.
+    pub async fn dial(&self) -> Result<Box<dyn Io>> {
+        self.client.dial().await
+    }
+
+    /// The agent this goes through, if it does.
+    pub fn agent(&self) -> Option<&Arc<Link>> {
+        self.agent.as_ref()
+    }
+
+    fn to_server(server: &Server, home: &Path) -> Conn {
+        Conn::new(&format!("srv-{}", server.id), &server.name, Kind::Server, target_of(server, home), Some(server.clone()), &format!("{}://{}", server.r#type, server.host))
+    }
+
+    #[cfg(test)]
+    pub fn with_target(kind: Kind, target: Target) -> Arc<Conn> {
+        Arc::new(Conn::new("test", "Test", kind, target, None, ""))
     }
 
     #[cfg(test)]
@@ -92,13 +121,17 @@ impl Seen {
     }
 }
 
+pub fn clean_host(host: &str) -> Result<String> {
+    if Regex::new(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$").unwrap().is_match(host) {
+        return Ok(host.into());
+    }
+    Err(Error::bad("Enter the name or IP address of the server, for example 192.168.1.20"))
+}
+
 pub fn clean_server(body: &Value) -> Result<Server> {
     let field = |key: &str| text(body, key).trim().to_string();
     let kind = Some(field("type")).filter(|t| ["ssh", "tls", "tcp"].contains(&t.as_str())).unwrap_or_else(|| "ssh".into());
-    let host = field("host");
-    if !Regex::new(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$").unwrap().is_match(&host) {
-        return Err(Error::bad("Enter the name or IP address of the server, for example 192.168.1.20"));
-    }
+    let host = clean_host(&field("host"))?;
     let user = if kind == "ssh" { field("user") } else { String::new() };
     if !user.is_empty() && !Regex::new(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$").unwrap().is_match(&user) {
         return Err(Error::bad("That user name is not valid"));
@@ -117,18 +150,14 @@ pub fn clean_server(body: &Value) -> Result<Server> {
         return Err(Error::bad("That folder must contain ca.pem, cert.pem and key.pem"));
     }
     let name = Some(field("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| host.clone()).chars().take(60).collect();
-    Ok(Server { id: String::new(), name, r#type: kind, host, port, user, key_file, cert_dir })
+    Ok(Server { name, r#type: kind, host, port, user, key_file, cert_dir, ..Server::default() })
 }
 
 impl Connections {
     pub fn new(store: Arc<Store>) -> Connections {
-        let usual = if cfg!(windows) { "npipe:////./pipe/docker_engine" } else { "unix:///var/run/docker.sock" };
-        let from_env = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
-        let local = from_env("PORTAL_DOCKER_HOST").or_else(|| from_env("DOCKER_HOST")).unwrap_or_else(|| usual.into());
-        let podman = Arc::new(Conn::new("podman", "Podman", Kind::Podman, Target::Podman, None, ""));
-        let docker = Arc::new(Conn::new("docker", "Docker", Kind::Docker, parse_host(&local), None, &local));
+        let (podman, docker) = Conn::here();
         let mut known = vec![podman, docker.clone()];
-        known.extend(store.settings().servers.iter().map(|s| Arc::new(Conn::to_server(s))));
+        known.extend(store.settings().servers.iter().map(|s| Arc::new(Conn::to_server(s, &store.home))));
         Connections { store, known: RwLock::new(known), docker }
     }
 
@@ -153,9 +182,50 @@ impl Connections {
     }
 
     pub async fn add(&self, body: &Value) -> Result<Value> {
+        if body["type"] == "agent" {
+            return self.join(body).await;
+        }
         let server = self.store.add_server(clean_server(body)?)?;
-        let conn = Arc::new(Conn::to_server(&server));
-        self.known.write().unwrap().push(conn.clone());
+        self.take_in(&server).await
+    }
+
+    pub fn home(&self) -> std::path::PathBuf {
+        self.store.home.clone()
+    }
+
+    /// Joins the agent the code belongs to. Each engine on that machine becomes a server of its own.
+    async fn join(&self, body: &Value) -> Result<Value> {
+        let code = agent::Code::read(agent::JOIN, &text(body, "code"))?;
+        let host = text(body, "host").trim().to_string();
+        let host = if host.is_empty() { host } else { clean_host(&host)? };
+        let joined = agent::join(&code, &host, &self.store.home).await?;
+        self.adopt(joined, text(body, "name").trim()).await
+    }
+
+    /// An agent that lets this portal in.
+    pub async fn adopt(&self, joined: agent::Joined, name: &str) -> Result<Value> {
+        let name = if !name.is_empty() { name.to_string() } else if joined.name.is_empty() { joined.host.clone() } else { joined.name };
+        let engines = if joined.engines.is_empty() { vec![(String::new(), String::new())] } else { joined.engines };
+        let several = engines.len() > 1;
+        let mut first = Value::Null;
+        for (engine, shown) in engines {
+            let name = if several { format!("{name} ({shown})") } else { name.clone() };
+            let server = Server { name: name.chars().take(60).collect(), r#type: "agent".into(), host: joined.host.clone(), port: joined.port, key: joined.key.clone(), engine, ..Server::default() };
+            let added = self.take_in(&self.store.add_agent(server)?).await?;
+            if first.is_null() {
+                first = added;
+            }
+        }
+        Ok(first)
+    }
+
+    async fn take_in(&self, server: &Server) -> Result<Value> {
+        let conn = Arc::new(Conn::to_server(server, &self.store.home));
+        {
+            let mut known = self.known.write().unwrap();
+            known.retain(|c| c.conn != conn.conn);
+            known.push(conn.clone());
+        }
         conn.refresh().await;
         let listing = conn.last.lock().unwrap().0.clone();
         Ok(Seen { conn, listing }.describe())
@@ -166,12 +236,18 @@ impl Connections {
         let Some(server) = &c.server else { return Err(Error::bad("That is not a server")) };
         self.known.write().unwrap().retain(|x| x.conn != conn);
         c.client.close();
-        self.store.remove_server(&server.id)
+        self.store.remove_server(&server.id)?;
+        // The agent forgets this portal too, unless another of its engines is still shown here.
+        if let Some(link) = c.agent().filter(|_| !self.servers().iter().any(|o| o.server.as_ref().is_some_and(|s| s.key == server.key))) {
+            let link = link.clone();
+            tokio::spawn(async move { link.leave().await });
+        }
+        Ok(())
     }
 
     /// Tries the details without saving them.
     pub async fn test(&self, body: &Value) -> Result<Value> {
-        let client = Client::new(target_of(&clean_server(body)?));
+        let client = Client::new(target_of(&clean_server(body)?, &self.store.home));
         let v = client.json("GET", "/version", None, 15_000).await?;
         Ok(json!({ "version": text(&v, "Version"), "os": text(&v, "Os"), "arch": text(&v, "Arch") }))
     }

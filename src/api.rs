@@ -12,6 +12,7 @@ use crate::auth::Auth;
 use crate::autostart::SignIn;
 use crate::compose::{Compose, Stack};
 use crate::connections::{Conn, Connections, Kind};
+use crate::invite::Invites;
 use crate::jobs::Jobs;
 use crate::kube::{Kube, Reference};
 use crate::net::{self, Listeners, Reach};
@@ -19,7 +20,7 @@ use crate::podman::Podman;
 use crate::shortcuts::Shortcuts;
 use crate::stats::Stats;
 use crate::store::{Entry, Passwords, Store};
-use crate::util::{flag_port_clashes, now_ms, program, text, Error, Item, Result};
+use crate::util::{flag_port_clashes, now_ms, pause, program, text, undone, Error, Item, Result};
 
 /// One request, and the session it may start or end.
 pub struct Request {
@@ -46,6 +47,7 @@ pub struct Api {
     auth: Auth,
     jobs: Jobs,
     connections: Arc<Connections>,
+    invites: Arc<Invites>,
     podman: Arc<Podman>,
     kube: Arc<Kube>,
     compose: Arc<Compose>,
@@ -87,12 +89,14 @@ fn done(_: ()) -> Value {
 impl Api {
     pub fn new(home: &Path, port: u16) -> Api {
         let store = Arc::new(Store::open(home));
+        let connections = Arc::new(Connections::new(store.clone()));
         Api {
             home: home.into(),
             port,
             auth: Auth::new(store.clone()),
             jobs: Jobs::default(),
-            connections: Arc::new(Connections::new(store.clone())),
+            invites: Arc::new(Invites::new(connections.clone())),
+            connections,
             podman: Arc::new(Podman::new(program("podman"))),
             kube: Arc::new(Kube::new(store.clone())),
             compose: Arc::new(Compose::new(home.join("stacks"))),
@@ -123,6 +127,7 @@ impl Api {
     pub fn stop(&self) {
         self.jobs.cancel_all();
         self.kube.stop_all_forwards();
+        self.invites.close();
         self.connections.close_all();
     }
 
@@ -254,10 +259,15 @@ impl Api {
         match conn.as_str() {
             "k8s" if one => self.kube.item_action(&reference(|k| text(b, k)), &action).await,
             "k8s" => self.kube.group_action(&text(b, "context"), &text(b, "namespace"), &action).await,
-            "podman" if one => self.podman.item_action(podman_name(&text(b, "name"))?, &action).await,
             "podman" => {
-                let l = self.podman.list().await;
-                self.podman.group_action(&members(l.ok, l.error, l.items)?, &action).await
+                let name = text(b, "name");
+                if one {
+                    self.podman.item_action(podman_name(&name)?, &action).await?;
+                } else {
+                    let l = self.podman.list().await;
+                    self.podman.group_action(&members(l.ok, l.error, l.items)?, &action).await?;
+                }
+                self.confirm(&conn, if one { "" } else { &group }, &name, &action).await
             }
             _ => {
                 let c = self.connections.get(&conn)?;
@@ -267,12 +277,34 @@ impl Api {
                     let l = c.docker.list().await;
                     c.docker.group_action(&members(l.ok, l.status.reason, l.items)?, &action).await
                 };
+                let result = match result {
+                    Ok(()) => self.confirm(&conn, if one { "" } else { &group }, &text(b, "id"), &action).await,
+                    problem => problem,
+                };
                 if c.kind == Kind::Server {
                     c.refresh().await;
                 }
                 result
             }
         }
+    }
+
+    /// Looks whether it is true: an engine can say OK without having done it. For a whole group, or for
+    /// one container by its name or id.
+    async fn confirm(&self, conn: &str, group: &str, one: &str, action: &str) -> Result<()> {
+        let mut wrong = Vec::new();
+        // A program that gives up does so within a moment, so "started" means: still there a second later.
+        let waits: &[u64] = if action == "stop" { &[0, 400, 800, 1500] } else { &[1000, 1000, 1500] };
+        for wait in waits {
+            pause(*wait).await;
+            let mut items = if conn == "podman" { self.podman.list().await.items } else { self.connections.get(conn)?.docker.list().await.items };
+            items.retain(|i| if group.is_empty() { i.id == one || i.name == one } else { i.group == group });
+            wrong = undone(&items, action);
+            if wrong.is_empty() {
+                return Ok(());
+            }
+        }
+        Err(Error::with(502, format!("{}.", wrong.join(".\n"))))
     }
 
     async fn logs(&self, r: &Request) -> Result<String> {
@@ -399,6 +431,13 @@ impl Api {
             "PUT /api/vault/custom" => done(self.store.update_link(&r.body)?),
             "DELETE /api/vault/custom" => done(self.store.delete_link(r.b("id"))?),
 
+            "GET /api/machines/invite" => self.invites.status(),
+            "POST /api/machines/invite" => self.invites.create().await?,
+            "DELETE /api/machines/invite" => {
+                self.invites.close();
+                done(())
+            }
+            "POST /api/machines/claim" => self.invites.claim(r.b("address")).await?,
             "POST /api/servers" => self.connections.add(&r.body).await?,
             "POST /api/servers/test" => self.connections.test(&r.body).await?,
             "DELETE /api/servers" => done(self.connections.remove(r.b("conn"))?),

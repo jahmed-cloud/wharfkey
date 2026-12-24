@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::autostart::Engine;
 use crate::client::Client;
 use crate::stats::Sample;
-use crate::util::{describe_port, detect_logins, keys, list, now_ms, parse_time, text, Env, Error, Item, Result};
+use crate::util::{all_of, stop_order, describe_port, detect_logins, keys, list, now_ms, parse_time, text, Env, Error, Item, Result};
 
 /// Docker sends output in 8-byte framed chunks unless the container has a terminal.
 pub fn demux(buf: &[u8]) -> String {
@@ -236,6 +236,14 @@ impl Docker {
 
     /// Compose projects: start services after the ones they depend on, stop in reverse order.
     pub async fn group_action(&self, members: &[Item], action: &str) -> Result<()> {
+        if action == "stop" {
+            let mut results = Vec::new();
+            for group in stop_order(members) {
+                let done = join_all(group.iter().map(|m| self.item_action(&m.id, "stop"))).await;
+                results.extend(group.into_iter().zip(done));
+            }
+            return all_of(results);
+        }
         fn visit<'a>(m: &'a Item, all: &'a [Item], seen: &mut HashSet<&'a str>, ordered: &mut Vec<&'a Item>) {
             if !seen.insert(&m.id) {
                 return;
@@ -249,9 +257,6 @@ impl Docker {
         }
         let (mut seen, mut ordered) = (HashSet::new(), Vec::new());
         members.iter().for_each(|m| visit(m, members, &mut seen, &mut ordered));
-        if action == "stop" {
-            ordered.reverse();
-        }
         let mut errors = Vec::new();
         for m in ordered {
             if let Err(e) = self.item_action(&m.id, action).await {

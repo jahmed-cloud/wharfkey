@@ -18,6 +18,11 @@ if ($env:OS -eq 'Windows_NT') {
 }
 Confirm-That ((Stop-Wharfkey -Port 9402) -match 'stopped') 'it stops'
 Confirm-That (-not (Get-Wharfkey -Port 9402).Running) 'and is gone'
+if ($env:CI) {
+    # Listens on the network, so not on somebody's own PC.
+    Confirm-That ((@(Start-WharfkeyAgent -Port 9412 -DataPath $data) -join ' ') -match 'wk1-\S{60,}') 'the agent starts and shows a join code'
+    Confirm-That ((Stop-WharfkeyAgent -DataPath $data) -match 'stopped') 'and stops again'
+}
 $message = try { Start-Wharfkey -Port 9402 -NoOpen -DataPath (Join-Path $data 'wharfkey.log') } catch { "$_" }
 Confirm-That ($message -and $message -notmatch 'is running') "a problem is explained: $message"
 exit 0

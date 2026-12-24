@@ -1,4 +1,5 @@
-//! Speaks the Docker Engine API to one engine: over a local pipe or socket, plain TCP, TLS, or SSH.
+//! Speaks the Docker Engine API to one engine: over a local pipe or socket, plain TCP, TLS, SSH, or
+//! through the Wharfkey agent on another machine (agent.rs).
 //! SSH runs "docker system dial-stdio" on the server, so nothing has to be opened there.
 
 use std::path::Path;
@@ -20,6 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::sync::OnceCell;
 use tokio_rustls::rustls;
 
+use crate::agent::Link;
 use crate::store::Server;
 use crate::util::{command, pause, run, text, Error, Result};
 
@@ -32,6 +34,9 @@ pub enum Target {
     Tcp { host: String, port: u16 },
     Tls { host: String, port: u16, cert_dir: String },
     Command { cmd: String, args: Vec<String> },
+    Agent(Arc<Link>),
+    /// Something in the settings is wrong; this is what.
+    Unusable(String),
     /// Podman's own connection, looked up when it is first needed.
     Podman,
 }
@@ -50,11 +55,16 @@ pub fn ssh_args(server: &Server) -> Vec<String> {
     args
 }
 
-pub fn target_of(server: &Server) -> Target {
+/// home: where this portal keeps its own key, which agents know it by.
+pub fn target_of(server: &Server, home: &Path) -> Target {
     let port = |usual: u16| if server.port > 0 { server.port } else { usual };
     match server.r#type.as_str() {
         "tls" => Target::Tls { host: server.host.clone(), port: port(2376), cert_dir: server.cert_dir.clone() },
         "tcp" => Target::Tcp { host: server.host.clone(), port: port(2375) },
+        "agent" => match Link::saved(server, home) {
+            Ok(link) => Target::Agent(Arc::new(link)),
+            Err(e) => Target::Unusable(e.message),
+        },
         _ => {
             let mut args = ssh_args(server);
             args.push(DIAL.into());
@@ -104,7 +114,7 @@ async fn podman_target() -> Result<Target> {
 
 // -- Streams -------------------------------------------------------------------------------------
 
-trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+pub trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 
 /// A program's output and input, used as if it were a network connection.
@@ -194,6 +204,8 @@ enum Trouble {
     Refused,
     NoAnswer,
     NoHost,
+    /// Already explained.
+    Said(String),
     Other(String),
 }
 
@@ -219,11 +231,14 @@ fn friendly(t: Trouble, target: &Target) -> String {
         Trouble::Refused => return format!("{who} refused the connection. Check that Docker listens on that port."),
         Trouble::NoAnswer => return format!("{who} did not answer in time."),
         Trouble::NoHost => return format!("No server called {who} was found on the network."),
+        Trouble::Said(m) => return m,
         Trouble::Other(m) => m,
     };
     let m = message.to_lowercase();
     if m.contains("host key verification failed") {
         "This PC does not know that server yet. Run the ssh command once in a terminal and confirm the server, then try again.".into()
+    } else if m.contains("permission denied") && matches!(target, Target::Socket(_)) {
+        "You may not use Docker on that machine. Add your user to the docker group there, then sign in again.".into()
     } else if m.contains("permission denied") {
         if ["docker", "podman", ".sock"].iter().any(|w| m.contains(w)) {
             "Signed in, but that user may not use Docker on the server. Add the user to the docker group there.".into()
@@ -291,8 +306,21 @@ impl Client {
                 let io = tokio::io::join(child.stdout.take().expect("stdout is piped"), child.stdin.take().expect("stdin is piped"));
                 Box::new(Dialled { _child: child, io })
             }
+            Target::Agent(link) => Box::new(link.engine().await.map_err(|e| Trouble::Said(e.message))?),
+            Target::Unusable(why) => return Err(Trouble::Said(why.clone())),
             Target::Podman => return Err(Trouble::NotFound),
         })
+    }
+
+    /// A bare connection to the engine, to pass on.
+    pub async fn dial(&self) -> Result<Box<dyn Io>> {
+        let target = self.target().await?;
+        let problem = match tokio::time::timeout(Duration::from_secs(10), self.connect(target)).await {
+            Ok(Ok(io)) => return Ok(io),
+            Ok(Err(problem)) => problem,
+            Err(_) => Trouble::NoAnswer,
+        };
+        Err(Error::with(502, friendly(problem, target)))
     }
 
     async fn attempt(&self, target: &Target, method: &str, url: &str, body: Sending, json: bool) -> std::result::Result<Response<Reply>, Trouble> {

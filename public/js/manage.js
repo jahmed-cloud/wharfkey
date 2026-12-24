@@ -20,8 +20,10 @@ export function createManagePages(app) {
   const pick = { image: '', filter: 'named', results: null, searching: false, volume: '', network: '' };
 
   const all = () => connectionsOf(app.state());
+  // Those of the machine chosen in the menu. Kubernetes has no pages here.
+  const inView = () => all().filter((c) => app.inView(c.conn));
   function conn() {
-    const list = all();
+    const list = inView().length ? inView() : all();
     if (!list.some((c) => c.conn === ui.conn)) ui.conn = (list.find((c) => c.ok) || list[0] || { conn: '' }).conn;
     return ui.conn;
   }
@@ -123,7 +125,7 @@ export function createManagePages(app) {
   // -- Shared bits -----------------------------------------------------------------------------
 
   function place() {
-    const list = all();
+    const list = inView();
     conn();
     if (list.length < 2) return null;
     return h('select', { 'aria-label': 'Engine or server', 'data-fk': 'conn', onchange: (ev) => {
@@ -387,8 +389,8 @@ export function createManagePages(app) {
   function composePage() {
     if (!all().length) return nothing();
     const d = get('stacks', '/api/stacks');
-    return [h('div', { class: 'toolbar' }, button('New project', () => stackDialog(null), { cls: 'primary', name: 'plus' })), body(d, ({ stacks }) => {
-      const list = stacks.filter((s) => !ui.words || s.name.includes(ui.words));
+    return [body(d, ({ stacks }) => {
+      const list = stacks.filter((s) => app.inView(s.conn) && (!ui.words || s.name.includes(ui.words)));
       if (!list.length) return h('div', { class: 'empty' }, sign('layers'), h('b', {}, 'No compose projects yet'), h('p', {}, 'Write or paste a compose file, and start all its containers together.'));
       return table(['Project', 'Where', 'Status', ''], list.map((s) => {
         const running = app.apps().find((a) => a.conn === s.conn && a.name === s.name);
@@ -409,37 +411,140 @@ export function createManagePages(app) {
     })];
   }
 
-  // -- Servers ---------------------------------------------------------------------------------
+  // -- Machines --------------------------------------------------------------------------------
+
+  // One command that installs Wharfkey on the other machine and joins it. See src/invite.rs.
+  const FROM = 'https://github.com/jahmed-cloud/wharfkey/releases/latest/download';
+  const SYSTEMS = {
+    linux: ['Linux', (code) => `curl -fsSL ${FROM}/install-agent.sh | sudo sh -s -- ${code}`, 'For Podman without root, leave out “sudo”.'],
+    windows: ['Windows', (code) => `& ([scriptblock]::Create((irm ${FROM}/install-agent.ps1))) ${code}`, 'In PowerShell. As administrator, it opens the firewall for the agent too.'],
+    mac: ['Mac', (code) => `curl -fsSL ${FROM}/install-agent.sh | sh -s -- ${code}`, 'In Terminal.'],
+    ready: ['Has Wharfkey', (code) => `wharfkey agent join ${code} --startup`, 'If Wharfkey 2.1 or newer is already installed there.'],
+  };
+
+  async function machineDialog() {
+    let invite;
+    try {
+      invite = await api('POST', '/api/machines/invite');
+    } catch (e) {
+      toast(e.message, true);
+      return;
+    }
+    let system = 'linux';
+    let open = true;
+    const tabs = h('div', { class: 'segments', role: 'group', 'aria-label': 'The other machine' });
+    const command = h('code', { class: 'command-text', tabindex: '0', 'aria-label': 'Command' });
+    const hint = h('p', { class: 'hint' });
+    const drawCommand = () => {
+      tabs.replaceChildren(...Object.entries(SYSTEMS).map(([id, [text]]) => h('button', { type: 'button', 'aria-pressed': String(id === system), onclick: () => {
+        system = id;
+        drawCommand();
+        tabs.querySelector('[aria-pressed=true]').focus();
+      } }, id === system ? icon('check') : null, text)));
+      command.textContent = SYSTEMS[system][1](invite.code);
+      hint.textContent = SYSTEMS[system][2];
+    };
+    drawCommand();
+    const address = h('input', { name: 'address', placeholder: '192.168.1.20', autocomplete: 'off', spellcheck: 'false', required: true });
+    const problem = h('p', { class: 'bad', role: 'alert' });
+    const find = h('button', { type: 'submit', class: 'btn tonal' }, 'Find it');
+    const content = h('div', { class: 'form steps' },
+      h('div', { class: 'step' }, h('span', { class: 'step-number' }, '1'), h('div', {}, h('h3', {}, 'Run this on the other machine'), tabs,
+        h('div', { class: 'command-box' }, command, button('Copy', () => copy(command.textContent, 'Command'), { cls: 'primary small', name: 'copy' })), hint)),
+      h('div', { class: 'step' }, h('span', { class: 'step-number' }, '2'), h('div', {}, h('h3', {}, 'It shows up here by itself'),
+        h('p', { class: 'status-line', role: 'status' }, icon('loader', 'spin'), 'Waiting for the machine…'),
+        h('p', { class: 'hint' }, 'The command works once, for 30 minutes. You can close this window; it still works.'),
+        h('details', { open: !invite.listening }, h('summary', {}, 'It does not show up?'),
+          h('p', { class: 'hint' }, 'A firewall on this PC may be in the way. The command then tells you the address of the machine. Enter it here:'),
+          h('form', { class: 'port-check', onsubmit: async (ev) => {
+            ev.preventDefault();
+            problem.textContent = '';
+            find.disabled = true;
+            try {
+              await api('POST', '/api/machines/claim', { address: address.value });
+              await look();
+            } catch (e) {
+              problem.textContent = e.message;
+            }
+            find.disabled = false;
+          } }, h('label', { class: 'field' }, h('span', {}, 'Address'), address), find), problem))));
+    const other = button('Other ways', () => {
+      box.close();
+      serverDialog();
+    }, { cls: 'quiet' });
+    const box = dialog('Add a machine', content, { wide: true, actions: [other, button('Close', () => box.close(), { cls: 'quiet' })], onClose: () => { open = false; } });
+
+    function finished(s) {
+      open = false;
+      app.reload();
+      content.replaceChildren(h('div', { class: 'empty' }, h('span', { class: 'tile' }, icon(s.ok ? 'check' : 'warning')), h('b', {}, s.ok ? `${s.name} is connected` : `${s.name} joined, but it does not answer yet`),
+        h('p', {}, s.ok ? `${s.status.name} ${s.status.version}, ${s.count === 1 ? '1 container' : `${s.count} containers`}.` : s.status.reason)));
+      box.el.querySelector('.dialog-actions').replaceChildren(h('span', { class: 'spacer' }), button('Add another', () => {
+        box.close();
+        machineDialog();
+      }, { cls: 'quiet' }), button('Show its apps', () => {
+        box.close();
+        app.lookAt(s.conn);
+        app.go('apps');
+      }, { cls: 'primary' }));
+    }
+    async function look() {
+      const now = await api('GET', '/api/machines/invite').catch(() => null);
+      if (open && now && now.added) finished(now.added);
+      return now;
+    }
+    (async () => {
+      while (open) {
+        await new Promise((r) => { setTimeout(r, 1500); });
+        if (open) await look();
+      }
+    })();
+  }
+
+  // -- Other ways to connect -------------------------------------------------------------------
 
   function serverDialog() {
     const kinds = {
-      ssh: ['SSH (recommended)', 'Works if you can sign in to the server with an SSH key. Nothing has to be opened there.'],
+      agent: ['Join code of an agent', 'When Wharfkey is already installed there: run “wharfkey agent” on the other machine, and paste the code it shows.'],
+      ssh: ['SSH', 'Works if you can sign in to the server with an SSH key. Nothing has to be opened there.'],
       tls: ['Docker port with certificates', 'For a server whose Docker listens on port 2376 with TLS.'],
       tcp: ['Open Docker port', 'Not protected: anyone on your network can take over a server with an open Docker port. Only for closed test networks.'],
     };
     const hint = h('small', {});
-    const type = h('select', { name: 'type' }, options(Object.entries(kinds).map(([k, [t]]) => [k, t]), 'ssh'));
+    const type = h('select', { name: 'type' }, options(Object.entries(kinds).map(([k, [t]]) => [k, t]), 'agent'));
+    const code = labelled('Join code', h('textarea', { name: 'code', rows: 3, class: 'mono', placeholder: 'wk1-…', autocomplete: 'off', spellcheck: 'false' }), 'Works once, for 15 minutes');
+    const host = labelled('Server name or IP address', h('input', { name: 'host', placeholder: '192.168.1.20', autocomplete: 'off', spellcheck: 'false' }));
+    const hostHint = h('small', {}, 'Only needed if the address in the code does not work');
+    host.append(hostHint);
     const user = labelled('User', h('input', { name: 'user', placeholder: 'root', autocomplete: 'off', spellcheck: 'false' }));
     const key = labelled('SSH key file', h('input', { name: 'keyFile', placeholder: 'Leave empty for your usual key', spellcheck: 'false', autocomplete: 'off' }));
     const cert = labelled('Folder with certificates', h('input', { name: 'certDir', placeholder: 'C:\\certs\\server', spellcheck: 'false', autocomplete: 'off' }), 'Must contain ca.pem, cert.pem and key.pem');
     const port = h('input', { name: 'port', type: 'number', min: 1, max: 65535 });
     const result = h('p', { role: 'status', class: 'hint' });
+    const userAndPort = h('div', { class: 'two' }, user, labelled('Port', port));
     const f = h('form', { class: 'form', id: 'server-form' },
-      h('div', { class: 'two' }, labelled('Server name or IP address', h('input', { name: 'host', required: true, placeholder: '192.168.1.20', autocomplete: 'off', spellcheck: 'false' })), labelled('Show it as', h('input', { name: 'name', placeholder: 'Test server', autocomplete: 'off', maxlength: 60 }))),
-      h('label', { class: 'field' }, h('span', {}, 'Connection'), type, hint),
-      h('div', { class: 'two' }, user, labelled('Port', port)), key, cert, result);
+      h('label', { class: 'field' }, h('span', {}, 'Connection'), type, hint), code,
+      h('div', { class: 'two' }, host, labelled('Show it as', h('input', { name: 'name', placeholder: 'Test server', autocomplete: 'off', maxlength: 60 }), 'Optional')),
+      userAndPort, key, cert, result);
     const draw = () => {
       const t = type.value;
       hint.textContent = kinds[t][1];
       hint.className = t === 'tcp' ? 'warn' : '';
+      const agent = t === 'agent';
+      code.hidden = !agent;
+      code.querySelector('textarea').required = agent;
+      host.querySelector('input').required = !agent;
+      host.querySelector('span').textContent = agent ? 'Address' : 'Server name or IP address';
+      hostHint.hidden = !agent;
+      userAndPort.hidden = agent;
+      test.hidden = agent;
+      result.textContent = '';
       user.hidden = t !== 'ssh';
       key.hidden = t !== 'ssh';
       cert.hidden = t !== 'tls';
-      port.placeholder = { ssh: '22', tls: '2376', tcp: '2375' }[t];
+      port.placeholder = { ssh: '22', tls: '2376', tcp: '2375' }[t] || '';
     };
-    type.addEventListener('change', draw);
-    draw();
-    const values = () => Object.fromEntries(['type', 'host', 'name', 'user', 'port', 'keyFile', 'certDir'].map((k) => [k, f.elements.namedItem(k).value]));
+    const values = () => Object.fromEntries(['type', 'code', 'host', 'name', 'user', 'port', 'keyFile', 'certDir'].map((k) => [k, f.elements.namedItem(k).value]));
     const attempt = async (path, done) => {
       if (!f.reportValidity()) return;
       result.className = 'hint';
@@ -460,11 +565,14 @@ export function createManagePages(app) {
       ev.preventDefault();
       add();
     });
-    const box = dialog('Add a server', f, { actions: [button('Test connection', () => attempt('/api/servers/test', (v) => { result.textContent = `It works: Docker ${v.version} on ${v.os} ${v.arch}.`; })), button('Add server', add, { cls: 'primary' })] });
+    const test = button('Test connection', () => attempt('/api/servers/test', (v) => { result.textContent = `It works: Docker ${v.version} on ${v.os} ${v.arch}.`; }));
+    type.addEventListener('change', draw);
+    draw();
+    const box = dialog('Other ways to connect', f, { actions: [test, button('Connect', add, { cls: 'primary' })] });
   }
 
   return {
     pages: { compose: composePage, images: imagesPage, volumes: volumesPage, networks: networksPage, activity: activityPage },
-    visited: stale, runDialog, serverDialog, doIt,
+    visited: stale, runDialog, serverDialog, stackDialog, machineDialog, doIt,
   };
 }

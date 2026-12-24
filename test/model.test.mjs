@@ -40,6 +40,13 @@ test('status ignores finished one-off jobs and normal stops', () => {
   assert.equal(status(container('x', 'web', { engine: 'k8s', state: 'starting', desired: 1, ready: 0 })), 'starting');
 });
 
+test('an app that is stopping has not stopped yet', () => {
+  const app = (...items) => m.buildApps(state(items))[0];
+  const stopping = app(container('x', 'web', { state: 'stopping' }), container('x', 'db', { state: 'exited' }));
+  assert.equal(stopping.anyOn, true);
+  assert.equal(app(container('x', 'web', { state: 'exited' })).anyOn, false);
+});
+
 test('the main address is your own, then the label, then the web part', () => {
   const items = [container('x', 'api', { published: [web(8000)] }), container('x', 'frontend', { published: [web(3000)] })];
   assert.equal(m.buildApps(state(items))[0].url, 'http://localhost:3000');

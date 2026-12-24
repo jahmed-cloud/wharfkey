@@ -5,7 +5,7 @@ const STOPPED_BY_SIGNAL = new Set([130, 137, 143]); // how a normal "stop" often
 
 export const isOneShot = (c) => c.engine !== 'k8s' && c.state !== 'running' && c.exitCode === 0 && ONE_SHOT.test(c.service) && !c.published.length;
 export const failed = (c) => c.state !== 'running' && Boolean(c.exitCode) && !STOPPED_BY_SIGNAL.has(c.exitCode);
-export const isOn = (c) => (c.engine === 'k8s' ? c.desired > 0 : c.state === 'running');
+export const isOn = (c) => (c.engine === 'k8s' ? c.desired > 0 : c.state === 'running' || c.state === 'stopping');
 
 // Links may come from container labels, so only ever follow http(s).
 export function safeUrl(url) {

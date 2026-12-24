@@ -6,7 +6,7 @@
 
 <p align="center">
   One local page for your containers: what is running, where to open it, and how to log in.<br>
-  Works with Podman, Docker and Kubernetes on your PC, and with Docker on other servers in your network.
+  Works with Podman, Docker and Kubernetes on your PC, and with Docker and Podman on your other machines.
 </p>
 
 <p align="center">
@@ -99,15 +99,44 @@ Your containers appear by themselves. If Podman is not running, the page has a b
 - **Compose**: write or paste a compose file, start it, update it, remove it.
 - **Images**: pull, search Docker Hub, rename, remove, clean up, and store as files to load later without internet.
 - **Volumes and networks**: see what uses them, create and delete.
-- **Settings**: other servers, what starts when you sign in to Windows, light or dark theme, backup.
+- **Machines**: this PC, and others you add with one command. See below.
+- **Settings**: passwords, sign-in, what starts when you sign in to Windows, light or dark theme, backup.
 
-## Connect to Docker on another server
+## Manage other machines from one page
 
-In **Settings**, choose **Add a server**. There are three ways:
+![The Machines page, with two other machines](https://raw.githubusercontent.com/jahmed-cloud/wharfkey/main/docs/machines.png)
+
+1. Open **Machines** and choose **Add a machine**. You get one command with a unique code.
+2. Run it on the other machine: Linux, Windows or Mac, with Docker or Podman.
+
+It installs Wharfkey there and starts its agent, now and from then on (on Linux with the machine, on Windows and Mac when you sign in). The machine then shows up on your page by itself. You can then do everything there that you can do on your own PC: start, stop, logs, images, volumes and compose. At the top of the menu you choose whether to look at all machines or just one.
+
+**If it does not show up by itself**, a firewall on your own PC is probably in the way. The command then shows the address of the machine; enter it below the command. If the other machine cannot be reached, open TCP port 9010 in its firewall. As root or administrator, the command does that for you with ufw, firewalld and the Windows firewall.
+
+On the other machine:
+
+```text
+wharfkey agent status        is the agent running, and who may use it?
+wharfkey agent forget NAME   no longer let that Wharfkey in
+wharfkey agent startup off   no longer start it by itself (on to undo)
+wharfkey agent stop          stop it
+wharfkey agent               start it, and show a code to join it the other way round
+```
+
+**How it is protected**
+
+- The connection is encrypted (TLS 1.3), and both sides have a key of their own. From the first contact on, each accepts only the other's key.
+- The code in the command works once, within 30 minutes. It holds the key of your Wharfkey, so the other machine lets nobody else in, and that machine has to prove that it knows the code.
+- While a command is waiting to be used, your Wharfkey also listens on TCP port 9011, only for that one message.
+- Whoever is let in can control all containers on that machine. So use it on networks you trust, and never open the port to the internet.
+
+### Without an agent
+
+Under **Add a machine**, **Other ways**:
 
 | Connection | What the server needs |
 |---|---|
-| **SSH** (recommended) | You can sign in with an SSH key, and that user may use Docker. Nothing else to set up. |
+| SSH | You can sign in with an SSH key, and that user may use Docker. Nothing else to set up. |
 | Docker port with certificates | Docker listens on port 2376 with TLS. You need a folder with `ca.pem`, `cert.pem` and `key.pem`. |
 | Open Docker port | Docker listens on port 2375 without protection. Anyone on the network can then take over that server, so only use this on a closed test network. |
 
@@ -117,7 +146,7 @@ For SSH, first check that this works in a terminal without asking for a password
 ssh you@192.168.1.20 docker ps
 ```
 
-Compose on a server works over SSH. With the other two it needs the `docker` command on your PC.
+Compose works with the agent and over SSH. With the other two it needs the `docker` command on your PC.
 
 ## Commands
 
@@ -134,19 +163,21 @@ wharfkey --reset-login   turn sign-in off, if you forgot the password
 ## Safety
 
 - **It is made for test logins.** Links and logins you save are kept as plain text in `vault.json`. Do not put production passwords in it.
-- It only listens on `127.0.0.1`, so other machines cannot open it, and it refuses requests from other websites.
+- Its page only listens on `127.0.0.1`, so other machines cannot open it, and it refuses requests from other websites. Only the agent can be reached from other machines, and for a short time the message of a machine you add.
 - The sign-in password is stored as a salted hash, never as text.
 - Anyone who can use Wharfkey can control your containers. On a shared machine, turn sign-in on.
 - Remote Kubernetes clusters are ignored until you turn one on. Stopping a workload scales it to 0 and remembers the number of copies.
 
 Your data is in the `.wharfkey` folder of your user folder, or in the folder you choose with `--home`:
-`vault.json`, `settings.json`, `stacks` (compose files) and `images` (stored images).
+`vault.json`, `settings.json`, `stacks` (compose files) and `images` (stored images). The files `portal-key.json` and `agent.json` hold secret keys, so do not share them.
 
 ## Remove it
 
 ```sh
 wharfkey startup off
 wharfkey stop
+wharfkey agent startup off   # only if you used the agent
+wharfkey agent stop
 ```
 
 Then remove the program, depending on how you installed it:

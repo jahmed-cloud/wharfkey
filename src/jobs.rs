@@ -53,6 +53,14 @@ impl Task {
     pub fn progress(&self, value: f64) {
         self.0.lock().unwrap().progress = Some(value.clamp(0.0, 1.0));
     }
+    /// A task that is not in the list: whoever made it reads its lines.
+    pub fn loose() -> Task {
+        Task(Arc::new(Mutex::new(new_job("", "", "", "", 3000))))
+    }
+    /// The lines since the last time.
+    pub fn take_lines(&self) -> Vec<String> {
+        self.0.lock().unwrap().lines.drain(..).collect()
+    }
     #[cfg(test)]
     pub fn quiet() -> Task {
         Task(Arc::new(Mutex::new(new_job("", "", "", "", 1000))))

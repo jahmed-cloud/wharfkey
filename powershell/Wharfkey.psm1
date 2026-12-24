@@ -112,4 +112,44 @@ function New-WharfkeyShortcut {
     }
 }
 
-Export-ModuleMember -Function Start-Wharfkey, Stop-Wharfkey, Get-Wharfkey, New-WharfkeyShortcut
+function Start-WharfkeyAgent {
+    <#
+    .SYNOPSIS
+        Lets the Wharfkey on another machine manage the containers of this one. Shows a join code.
+    .DESCRIPTION
+        Paste the code in that Wharfkey: Settings, Add a server. It works once, within 15 minutes.
+        Whoever joins can control all containers here.
+    .PARAMETER Port
+        TCP port the agent listens on. Default 9010.
+    .PARAMETER AtSignIn
+        Also start the agent by itself from now on.
+    .EXAMPLE
+        Start-WharfkeyAgent
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([string])]
+    param([ValidateRange(1, 65535)] [int] $Port, [switch] $AtSignIn, [string] $DataPath)
+    if ($PSCmdlet.ShouldProcess('this machine', 'Start the Wharfkey agent')) {
+        $options = @('agent')
+        if ($Port) { $options += '--port', "$Port" }
+        Invoke-WharfkeyCli -Arguments $options -DataPath $DataPath
+        if ($AtSignIn) { Invoke-WharfkeyCli -Arguments 'agent', 'startup', 'on' -DataPath $DataPath }
+    }
+}
+
+function Stop-WharfkeyAgent {
+    <#
+    .SYNOPSIS
+        Stops the Wharfkey agent on this machine. The containers keep running.
+    .EXAMPLE
+        Stop-WharfkeyAgent
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    [OutputType([string])]
+    param([string] $DataPath)
+    if ($PSCmdlet.ShouldProcess('this machine', 'Stop the Wharfkey agent')) {
+        Invoke-WharfkeyCli -Arguments 'agent', 'stop' -DataPath $DataPath
+    }
+}
+
+Export-ModuleMember -Function Start-Wharfkey, Stop-Wharfkey, Get-Wharfkey, New-WharfkeyShortcut, Start-WharfkeyAgent, Stop-WharfkeyAgent

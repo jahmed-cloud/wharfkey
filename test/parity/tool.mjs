@@ -19,6 +19,15 @@ if (me === 'podman') {
     { Id: id('2a'), Names: ['alone'], Image: 'grafana', State: 'exited', StartedAt: 5, ExitCode: 137, Labels: null, PodName: '', Ports: [{ host_ip: '127.0.0.1', container_port: 3000, host_port: 41000, range: 1, protocol: 'tcp' }] },
     { Id: id('0'), Names: ['infra'], IsInfra: true },
   ];
+  // Remembers what was started and stopped.
+  const file = `${process.env.PARITY_CALLS}.states`;
+  const states = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  const verb = args[0] === 'pod' ? args[1] : args[0];
+  if (['start', 'stop', 'restart'].includes(verb) && !args.includes('alone')) {
+    for (const r of rows) if (r.Names[0].startsWith('blog_web') && (args[0] === 'pod' || args.includes(r.Names[0]))) states[r.Names[0]] = verb === 'stop' ? 'exited' : 'running';
+    fs.writeFileSync(file, JSON.stringify(states));
+  }
+  for (const r of rows) r.State = states[r.Names[0]] || r.State;
   if (args[0] === 'ps') say(rows);
   else if (args[0] === 'inspect') say(rows.filter((r) => args.includes(r.Id)).map((r) => ({ Id: r.Id, Config: { Env: r.Id === id('1a') ? ['GF_SECURITY_ADMIN_USER=admin', 'GF_SECURITY_ADMIN_PASSWORD=g', 'EMPTY_PASSWORD='] : ['PATH=/x'] }, State: { Health: r.Id === id('1a') ? { Status: 'starting' } : null } })));
   else if (line.startsWith('machine list')) say([{ Name: 'one', Default: false }, { Name: 'two', Default: true, Running: true }]);

@@ -12,7 +12,11 @@
 <body>
   <div id="gate" class="gate" hidden></div>
   <aside id="sidebar" class="sidebar">
-    <a class="brand" href="#/apps"><img src="favicon.svg" alt="" width="32" height="32"><span>Wharfkey</span></a>
+    <div class="brand-row">
+      <a class="brand" href="#/apps" title="Wharfkey"><img src="favicon.svg" alt="" width="32" height="32"><span>Wharfkey</span></a>
+      <button id="fold" class="icon-btn" type="button"></button>
+    </div>
+    <div id="machine-bar" class="machine-bar" hidden></div>
     <nav id="nav" aria-label="Pages"></nav>
     <div id="pinned" class="pinned"></div>
     <div id="engines" class="engines"></div>
@@ -27,7 +31,7 @@
         <p id="subtitle"></p>
       </div>
       <label id="search-bar" class="search-bar"><input id="search" type="search" placeholder="Search ( / )" aria-label="Search this page" autocomplete="off" spellcheck="false"></label>
-      <button id="add-link" class="btn primary" type="button">Add link</button>
+      <div id="main-action"></div>
     </header>
     <div id="banner" class="banner" role="status" hidden></div>
     <div id="body" class="body">

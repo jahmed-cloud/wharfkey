@@ -85,6 +85,11 @@ pub struct Server {
     pub user: String,
     pub key_file: String,
     pub cert_dir: String,
+    /// Agents only: the public key it must have, and which of its engines this is.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub engine: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -100,6 +105,7 @@ pub struct Settings {
 }
 
 pub struct Store {
+    pub home: PathBuf,
     vault_file: PathBuf,
     settings_file: PathBuf,
     data: Mutex<(Vault, Settings)>,
@@ -189,7 +195,7 @@ impl Store {
             list.retain(|k| valid_key(k) && seen.insert(k.clone()));
         }
         settings.servers.retain(|s| s.id.len() == 8 && s.id.chars().all(|c| c.is_ascii_hexdigit()) && !s.host.is_empty());
-        Store { vault_file, settings_file, data: Mutex::new((vault, settings)) }
+        Store { home: home.into(), vault_file, settings_file, data: Mutex::new((vault, settings)) }
     }
 
     fn lock(&self) -> MutexGuard<'_, (Vault, Settings)> {
@@ -309,6 +315,15 @@ impl Store {
     pub fn add_server(&self, mut server: Server) -> Result<Server> {
         server.id = hex(&random::<4>());
         self.change_settings(|s| s.servers.push(server.clone()))?;
+        Ok(server)
+    }
+
+    /// An agent that is joined again keeps its place, so pins stay.
+    pub fn add_agent(&self, mut server: Server) -> Result<Server> {
+        let known = self.settings().servers.into_iter().find(|s| s.r#type == "agent" && s.key == server.key && s.engine == server.engine);
+        let Some(known) = known else { return self.add_server(server) };
+        server.id = known.id;
+        self.change_settings(|s| s.servers.iter_mut().filter(|x| x.id == server.id).for_each(|x| *x = server.clone()))?;
         Ok(server)
     }
 

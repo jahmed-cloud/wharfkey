@@ -464,6 +464,9 @@ pub struct Item {
     pub state: String,
     pub started_at: i64,
     pub exit_code: i64,
+    /// How it wants to be asked to end. Podman only, where that is needed.
+    #[serde(skip)]
+    pub stop_signal: String,
     pub health: String,
     pub pod: String,
     pub group: String,
@@ -483,6 +486,47 @@ pub struct Item {
 }
 
 /// Marks host ports that more than one container wants.
+/// Still doing something, so there is something to stop.
+pub fn is_on(state: &str) -> bool {
+    !["exited", "created", "stopped", "configured", "dead", "removing"].contains(&state)
+}
+
+/// Who to stop, in groups that can be stopped side by side, because a stubborn container takes ten
+/// seconds. Those that others depend on come later, so a database is there until the end. A group is
+/// not large: over SSH, every one is a connection of its own.
+pub fn stop_order(members: &[Item]) -> Vec<Vec<&Item>> {
+    fn depth(m: &Item, all: &[Item], path: &mut Vec<String>) -> usize {
+        if path.contains(&m.service) {
+            return 0; // they depend on each other
+        }
+        path.push(m.service.clone());
+        let below = m.depends_on.iter().filter_map(|d| all.iter().find(|x| &x.service == d)).map(|d| 1 + depth(d, all, path)).max().unwrap_or(0);
+        path.pop();
+        below
+    }
+    let mut left: Vec<(usize, &Item)> = members.iter().filter(|m| is_on(&m.state)).map(|m| (depth(m, members, &mut Vec::new()), m)).collect();
+    left.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
+    left.chunk_by(|a, b| a.0 == b.0).flat_map(|same| same.chunks(6)).map(|group| group.iter().map(|(_, m)| *m).collect()).collect()
+}
+
+/// All the problems in one, each with the name of its container.
+pub fn all_of(results: Vec<(&Item, Result<()>)>) -> Result<()> {
+    let errors: Vec<String> = results.into_iter().filter_map(|(m, r)| r.err().map(|e| format!("{}: {}", m.service, e.message))).collect();
+    if errors.is_empty() { Ok(()) } else { Err(Error::new(errors.join("\n"))) }
+}
+
+/// What did not happen, although the engine said so. Empty when all is as asked.
+pub fn undone(items: &[Item], action: &str) -> Vec<String> {
+    items.iter().filter_map(|i| match (action, i.state.as_str()) {
+        ("stop", state) if is_on(state) => Some(format!("{} is still running", i.service)),
+        ("stop", _) | (_, "running") => None,
+        // A job that has done its work ends with 0. Anything else gave up at once.
+        (_, "exited" | "stopped") if i.exit_code == 0 => None,
+        (_, "exited" | "stopped") => Some(format!("{} started, but stopped again right away with error {}. Its logs say why", i.service, i.exit_code)),
+        _ => Some(format!("{} did not start", i.service)),
+    }).collect()
+}
+
 pub fn flag_port_clashes(items: &mut [Item]) {
     let mut wanted: std::collections::HashMap<(u32, String), Vec<String>> = Default::default();
     for item in items.iter() {
@@ -591,6 +635,36 @@ mod tests {
         let web = describe_port("0.0.0.0", 8443, 8443, "tcp", &e, "localhost");
         assert_eq!((web.url.as_str(), web.kind.as_str(), web.lan_exposed), ("https://localhost:8443", "http", true));
         assert_eq!(describe_port("127.0.0.1", 53, 53, "udp", &e, "localhost").connection, "localhost:53");
+    }
+
+    fn part(service: &str, state: &str, depends_on: &[&str]) -> Item {
+        Item { service: service.into(), state: state.into(), depends_on: depends_on.iter().map(|s| s.to_string()).collect(), ..Item::default() }
+    }
+
+    #[test]
+    fn stopping_goes_side_by_side_and_the_database_goes_last() {
+        let mut all = vec![part("db", "running", &[]), part("web", "running", &["api"]), part("api", "running", &["db"]), part("worker", "stopping", &["db"]), part("migrate", "exited", &["db"])];
+        let names = |all: &[Item]| stop_order(all).iter().map(|g| g.iter().map(|m| m.service.as_str()).collect::<Vec<_>>().join("+")).collect::<Vec<_>>();
+        assert_eq!(names(&all), ["web", "api+worker", "db"]);
+        all.extend([part("a", "running", &["b"]), part("b", "running", &["a"])]);
+        assert_eq!(stop_order(&all).iter().map(Vec::len).sum::<usize>(), 6, "a circle does not hang, and nobody is left out");
+        let many: Vec<Item> = (0..14).map(|n| part(&format!("n{n}"), "running", &[])).collect();
+        assert_eq!(stop_order(&many).iter().map(Vec::len).collect::<Vec<_>>(), [6, 6, 2]);
+        let failed = all_of(vec![(&all[0], Ok(())), (&all[1], Err(Error::new("no")))]);
+        assert_eq!(failed.unwrap_err().message, "web: no");
+    }
+
+    #[test]
+    fn an_ok_that_is_not_true_is_noticed() {
+        let state = |s: &str, code: i64| Item { service: "web".into(), state: s.into(), exit_code: code, ..Item::default() };
+        let check = |i: Item, action: &str| undone(&[i], action).join("");
+        assert_eq!(check(state("running", 0), "stop"), "web is still running");
+        assert_eq!(check(state("stopping", 0), "stop"), "web is still running");
+        assert!(check(state("exited", 1), "start").contains("right away with error 1"));
+        assert_eq!(check(state("created", 0), "start"), "web did not start");
+        for (i, action) in [(state("exited", 137), "stop"), (state("running", 0), "start"), (state("running", 0), "restart"), (state("exited", 0), "start")] {
+            assert_eq!(check(i, action), "");
+        }
     }
 
     #[test]
