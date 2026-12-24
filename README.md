@@ -24,7 +24,7 @@ npm install -g wharfkey
 wharfkey
 ```
 
-To update, run the same command again. Your data is kept.
+To update, run the same command again. Your data is kept. The package is [wharfkey on npm](https://www.npmjs.com/package/wharfkey).
 
 ### From the source
 
