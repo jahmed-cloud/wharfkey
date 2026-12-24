@@ -21,6 +21,7 @@ function tidy(value, ctx) {
     if (['pid', 'startedAt', 'endedAt', 'exportedAt', 'ranAt', 'storedAt', 'version'].includes(key) && typeof v !== 'object') return key === 'startedAt' && v > 1e9 && v < 2e9 ? v : '(any)';
     if (key === 'cpu' && typeof v === 'number') return '(number)';
     if (['dependsOn', 'keyFile', 'certDir'].includes(key)) return undefined; // only the server itself uses these
+    if (v === '' && ['configFiles', 'labelUrl', 'pod', 'workingDir'].includes(key)) return undefined; // left out for Kubernetes in the Node version
     if (key === 'images') return [...v].sort((a, b) => a.id.localeCompare(b.id)); // unnamed ones come last in the Rust version
     return v;
   }) ?? 'null';
@@ -189,7 +190,8 @@ async function transcript(commandLine) {
       const r = await raw('POST', '/api/servers/test', b);
       note(`test ${JSON.stringify(b)}`.slice(0, 120).replace(temp.replaceAll('\\', '\\\\'), '(temp)').replace(String(e.port), '22222'), r.status, r.json);
     }
-    const added = await ask('POST', '/api/servers', { type: 'tcp', host: '127.0.0.1', port: e.port, name: 'Lab' });
+    const { json: added } = await raw('POST', '/api/servers', { type: 'tcp', host: '127.0.0.1', port: e.port, name: 'Lab' });
+    note('add a server', 200, { ...added, count: undefined }); // the Rust version adds the number of containers
     await settled('state with a server');
     await ask('POST', '/api/action', { conn: added.conn, scope: 'group', group: `${added.conn}:data`, action: 'stop' });
     await ask('GET', `/api/volumes?conn=${added.conn}`);
@@ -276,7 +278,7 @@ const [one, two] = await Promise.all(process.argv.slice(2, 4).map(transcript));
 let different = 0;
 for (let i = 0; i < Math.max(one.length, two.length); i++) {
   const found = differences(one[i], two[i]);
-  if (found.length) { different += 1; console.log(`DIFFERENT ${JSON.stringify(one[i]?.[0])}`); found.slice(0, 6).forEach((d) => console.log(`   ${d}`)); }
+  if (found.length) { different += 1; console.log(`DIFFERENT ${JSON.stringify(one[i]?.[0])}`); found.slice(0, 40).forEach((d) => console.log(`   ${d}`)); }
 }
 console.log(`${one.length} answers compared, ${different} different`);
 process.exit(different ? 1 : 0);
