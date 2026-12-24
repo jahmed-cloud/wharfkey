@@ -15,6 +15,6 @@ if (fs.existsSync(program)) {
   if (error) console.error(`Wharfkey could not be started: ${error.message}`);
   process.exitCode = status ?? 1;
 } else {
-  console.error(`There is no ready-made Wharfkey for ${system}. The older version needs only Node.js: npm install -g wharfkey@1`);
+  console.error(`There is no ready-made Wharfkey for ${system}. The older version needs only Node.js: npm install -g https://github.com/jahmed-cloud/wharfkey/archive/refs/tags/v1.0.2.tar.gz`);
   process.exitCode = 1;
 }
