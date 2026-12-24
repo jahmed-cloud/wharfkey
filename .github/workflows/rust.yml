@@ -32,6 +32,8 @@ jobs:
         run: cargo clippy --all-targets --message-format short
       - name: Test
         run: cargo test --no-fail-fast
+      - name: Compare with the Node version
+        run: cargo build && node test/parity/run.mjs "node server.js" "target/debug/wharfkey${{ matrix.exe }} serve"
       - name: Build
         run: cargo build --release
       - uses: actions/upload-artifact@v4
