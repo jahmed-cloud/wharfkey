@@ -26,6 +26,18 @@ wharfkey
 
 To update, run the same command again. Your data is kept. The package is [wharfkey on npm](https://www.npmjs.com/package/wharfkey).
 
+### PowerShell
+
+From the [PowerShell Gallery](https://www.powershellgallery.com/packages/Wharfkey), in PowerShell 7. This also needs Node.js 20 or newer.
+
+```powershell
+Install-PSResource Wharfkey
+Start-Wharfkey
+```
+
+There are also `Stop-Wharfkey`, `Get-Wharfkey` and, on Windows, `New-WharfkeyShortcut`. To update, use `Update-PSResource Wharfkey`, then make the shortcuts again.
+It uses the same data as the npm version, so install one of the two.
+
 ### From the source
 
 ```sh
@@ -107,6 +119,8 @@ wharfkey startup off
 wharfkey stop
 npm uninstall -g wharfkey
 ```
+
+With the PowerShell module, use `Stop-Wharfkey` and `Uninstall-PSResource Wharfkey` instead.
 
 Then delete the shortcuts, and the `.wharfkey` folder if you no longer need your links and logins.
 
