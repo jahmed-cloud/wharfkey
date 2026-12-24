@@ -185,7 +185,7 @@ impl Manager {
             let used: Vec<String> = all.iter().filter(|c| c["ImageID"] == i["Id"]).map(short_name).collect();
             let created = i["Created"].as_i64().unwrap_or(0);
             let row = json!({ "id": i["Id"], "tags": tags, "size": i["Size"], "created": created, "usedBy": used });
-            (tags.first().unwrap_or(&"~").to_string(), created, row)
+            (tags.first().unwrap_or(&"~").to_lowercase(), created, row)
         }).collect();
         rows.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
         Ok(json!({ "images": rows.into_iter().map(|r| r.2).collect::<Vec<_>>() }))
@@ -306,7 +306,7 @@ impl Manager {
             let used: Vec<String> = all.iter().filter(|c| list(c, "Mounts").iter().any(|m| m["Type"] == "volume" && m["Name"] == v["Name"])).map(short_name).collect();
             let anonymous = name.len() == 64 && name.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
             let row = json!({ "name": name, "created": parse_time(&text(v, "CreatedAt")).unwrap_or(0), "anonymous": anonymous, "usedBy": used });
-            (anonymous, name, row)
+            (anonymous, name.to_lowercase(), row)
         }).collect();
         rows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         Ok(json!({ "volumes": rows.into_iter().map(|r| r.2).collect::<Vec<_>>() }))
@@ -320,7 +320,7 @@ impl Manager {
             let subnet = n["IPAM"]["Config"][0]["Subnet"].as_str().unwrap_or_default();
             let built_in = ["bridge", "host", "none", "podman"].contains(&name.as_str());
             let row = json!({ "name": name, "driver": n["Driver"], "subnet": subnet, "builtIn": built_in, "usedBy": used });
-            (name, row)
+            (name.to_lowercase(), row)
         }).collect();
         rows.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(json!({ "networks": rows.into_iter().map(|r| r.1).collect::<Vec<_>>() }))
@@ -446,10 +446,11 @@ mod tests {
 
     /// A small engine: answers with what the test says, and remembers what it was asked.
     type Answer = Arc<dyn Fn(&str, usize) -> (u16, Vec<u8>, bool) + Send + Sync>;
-    async fn engine(answer: Answer) -> (Manager, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
+    type Seen = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+    async fn engine(answer: Answer) -> (Manager, Seen) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let seen: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+        let seen = Seen::default();
         let log = seen.clone();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {

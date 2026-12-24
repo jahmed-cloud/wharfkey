@@ -434,6 +434,12 @@ async fn open_socket(path: &str) -> std::io::Result<Box<dyn Io>> {
     Ok(Box::new(tokio::net::UnixStream::connect(path).await?))
 }
 
+/// ring needs no extra build tools on any system. It only lacks algorithms Docker does not use.
+#[allow(deprecated)]
+pub fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 fn tls_config(cert_dir: &str) -> Result<rustls::ClientConfig> {
     let problem = |e: &dyn std::fmt::Display| Error::new(e.to_string());
     let read = |name: &str| std::fs::read(Path::new(cert_dir).join(name)).map_err(|e| Error::new(format!("{name}: {e}")));
@@ -445,7 +451,7 @@ fn tls_config(cert_dir: &str) -> Result<rustls::ClientConfig> {
             roots.add(cert?).map_err(|e| problem(&e))?;
         }
     }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let config = rustls::ClientConfig::builder_with_provider(tls_provider())
         .with_safe_default_protocol_versions()
         .map_err(|e| problem(&e))?
         .with_root_certificates(roots);

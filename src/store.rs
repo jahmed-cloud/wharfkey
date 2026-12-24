@@ -407,7 +407,7 @@ pub mod tests {
         s.set_autostart(&json!({ "podman": true })).unwrap();
         s.set_autostart(&json!({ "key": "shop", "on": true })).unwrap();
         let again = Store::open(&t.0);
-        assert_eq!(again.vault().custom, [link.clone()]);
+        assert_eq!(again.vault().custom, std::slice::from_ref(&link));
         assert_eq!(link.entry.url, "http://192.168.1.1");
         assert_eq!(again.settings().pins, [format!("link:{}", link.id), "shop".into()]);
         assert!(again.settings().autostart.podman && again.settings().autostart.apps == ["shop"]);

@@ -112,7 +112,7 @@ mod tests {
     fn cpu_is_measured_between_two_samples() {
         let stats = Stats::default();
         let sample = |cpu: f64| vec![Sample { id: "a".repeat(64), cpu: Some(cpu), memory: 0.0 }];
-        let mut read = |cpu, at| stats.add(vec![("podman".into(), sample(cpu), at)])["podman:aaaaaaaaaaaa"].cpu;
+        let read = |cpu, at| stats.add(vec![("podman".into(), sample(cpu), at)])["podman:aaaaaaaaaaaa"].cpu;
         assert_eq!(read(10.0, 10_000), None, "one sample is not enough");
         assert_eq!(read(11.0, 15_000), Some(20.0), "1 s of CPU in 5 s");
         assert_eq!(read(0.2, 20_000), None, "the container was restarted");

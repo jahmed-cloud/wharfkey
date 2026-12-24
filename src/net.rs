@@ -12,6 +12,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::rustls;
 use url::Url;
 
+use crate::client::tls_provider;
 use crate::util::{now_ms, run, text, Error, Result};
 
 pub fn host_of(url: &str) -> Option<String> {
@@ -51,7 +52,7 @@ async fn ask(url: &str) -> Option<()> {
     let request = hyper::Request::builder().method("HEAD").uri(path).header("Host", format!("{}:{port}", url.host_str()?)).body(Empty::<bytes::Bytes>::new()).ok()?;
     if url.scheme() == "https" {
         // Test pages use certificates nobody signed. Only whether something answers matters here.
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions().ok()?;
+        let config = rustls::ClientConfig::builder_with_provider(tls_provider()).with_safe_default_protocol_versions().ok()?;
         let config = config.dangerous().with_custom_certificate_verifier(Arc::new(AnyCertificate)).with_no_client_auth();
         let name = rustls::pki_types::ServerName::try_from(host).ok()?;
         let stream = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, stream).await.ok()?;
@@ -82,7 +83,7 @@ impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
         Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider().signature_verification_algorithms.supported_schemes()
+        tls_provider().signature_verification_algorithms.supported_schemes()
     }
 }
 

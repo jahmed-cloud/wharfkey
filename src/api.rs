@@ -351,7 +351,8 @@ impl Api {
             "PUT /api/settings/startup" => done(self.shortcuts.set_startup(r.body["on"] == true).await?),
             "PUT /api/settings/kube" => {
                 self.store.set_kube(&r.body)?;
-                done(self.kube.refresh().await)
+                self.kube.refresh().await;
+                done(())
             }
 
             "GET /api/state" => self.state().await?,
@@ -387,7 +388,10 @@ impl Api {
                 let port = r.body["port"].as_u64().unwrap_or(0) as u32;
                 self.kube.forward_start(r.b("context"), r.b("namespace"), r.b("service"), port).await?
             }
-            "POST /api/k8s/forward/stop" => done(self.kube.forward_stop(r.b("key"))),
+            "POST /api/k8s/forward/stop" => {
+                self.kube.forward_stop(r.b("key"));
+                done(())
+            }
 
             "PUT /api/vault/app" => done(self.store.set_app(&r.body)?),
             "DELETE /api/vault/app" => done(self.store.delete_app(r.b("key"))?),

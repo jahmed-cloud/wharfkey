@@ -31,7 +31,7 @@ export async function engine() {
     const u = new URL(req.url, 'http://x');
     const path = decodeURIComponent(u.pathname);
     const json = (o, status = 200) => { res.statusCode = status; res.end(JSON.stringify(o)); };
-    if (req.method !== 'GET') seen.push(`${req.method} ${path}${u.search ? ` ${JSON.stringify(Object.fromEntries(u.searchParams))}` : ''} ${body.length > 2000 ? `${body.length} bytes` : body}`);
+    if (req.method !== 'GET') seen.push({ call: `${req.method} ${path}`, query: Object.fromEntries(u.searchParams), body: body.length > 2000 ? `${body.length} bytes` : body.length ? JSON.parse(body) : '' });
     const found = boxes.find((b) => path.startsWith(`/containers/${b.row.Id}`));
     const rest = found && path.slice(12 + 64);
     if (path === '/version') return json({ Version: '27.4.1', Os: 'linux', Arch: 'amd64', Platform: { Name: 'Docker Engine - Community' }, Components: [{ Name: 'Engine' }] });

@@ -410,8 +410,10 @@ fn connection_string(kind: &str, env: &Env, host: &str, port: u32) -> String {
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Port {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub host_ip: String,
     pub host_port: u32,
+    #[serde(skip_serializing_if = "is_zero")]
     pub container_port: u32,
     pub protocol: String,
     pub kind: String,
@@ -424,6 +426,10 @@ pub struct Port {
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reach: Option<&'static str>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 pub fn describe_port(host_ip: &str, host_port: u32, container_port: u32, protocol: &str, env: &Env, host: &str) -> Port {
@@ -465,7 +471,7 @@ pub struct Item {
     pub group_kind: &'static str,
     pub working_dir: String,
     pub config_files: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip)]
     pub depends_on: Vec<String>,
     pub label_url: String,
     pub published: Vec<Port>,
