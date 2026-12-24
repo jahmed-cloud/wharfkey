@@ -48,7 +48,7 @@ test('settings written by an older version still load', () => {
   const t = tempStore();
   fs.writeFileSync(t.files.settingsFile, '{"kube":{"contexts":{"kind-dev":false}}}');
   const s = t.open();
-  assert.deepEqual(s.settings, { kube: { contexts: { 'kind-dev': false }, showSystemNamespaces: false }, pins: [], autostart: { podman: false, apps: [] } });
+  assert.deepEqual(s.settings, { kube: { contexts: { 'kind-dev': false }, showSystemNamespaces: false }, pins: [], autostart: { podman: false, apps: [] }, setupDone: false, passwords: 'click', login: null, servers: [] });
   t.done();
 });
 
@@ -93,9 +93,9 @@ test('CPU is measured between two samples', async () => {
   let cpu = 10;
   let reads = 0;
   const id = 'a'.repeat(64);
-  const read = createStats({ now: () => clock, sources: [
-    { engine: 'podman', read: async () => { reads += 1; return [{ id, cpu, memory: 0 }]; } },
-    { engine: 'docker', read: async () => { throw new Error('off'); } },
+  const read = createStats({ now: () => clock, sources: () => [
+    { conn: 'podman', read: async () => { reads += 1; return [{ id, cpu, memory: 0 }]; } },
+    { conn: 'docker', read: async () => { throw new Error('off'); } },
   ] });
   clock = 10000;
   assert.equal((await read())['podman:aaaaaaaaaaaa'].cpu, null, 'one sample is not enough');

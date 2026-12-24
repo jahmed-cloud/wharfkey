@@ -20,6 +20,11 @@ const ICONS = {
   pin: [P('M9 3.5h6l-.8 6 3.3 3.2V15h-11v-2.3l3.3-3.2z'), P('M12 15v6')],
   grid: [['rect', { x: 4, y: 4, width: 16, height: 6, rx: 1.5 }], ['rect', { x: 4, y: 14, width: 16, height: 6, rx: 1.5 }]],
   ports: [P('M4 8h12M12 4l4 4-4 4'), P('M20 16H8M12 12l-4 4 4 4')],
+  tag: [P('M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1 1 0 0 1 0 1.4l-7.3 7.3a1 1 0 0 1-1.4 0z'), P('M8 8h.01')],
+  layers: [P('M12 3l9 5-9 5-9-5z'), P('M3 12.5l9 5 9-5'), P('M3 17l9 5 9-5')],
+  share: [['circle', { cx: 12, cy: 5, r: 2.5 }], ['circle', { cx: 5, cy: 18, r: 2.5 }], ['circle', { cx: 19, cy: 18, r: 2.5 }], P('M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9')],
+  info: [['circle', { cx: 12, cy: 12, r: 9 }], P('M12 11v5.5M12 7.5h.01')],
+  signout: [P('M10 4H5v16h5M15 8l4 4-4 4M19 12H9')],
   // Generic app icons (also offered in the editor)
   globe: [['circle', { cx: 12, cy: 12, r: 9 }], P('M3 12h18'), P('M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z')],
   database: [['ellipse', { cx: 12, cy: 5.5, rx: 8, ry: 3 }], P('M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13'), P('M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3')],
@@ -100,7 +105,7 @@ export async function api(method, path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `${res.status} ${res.statusText}`), { status: res.status });
   return data;
 }
 
@@ -141,4 +146,44 @@ export function bytes(n) {
   if (n < 1024 ** 2) return `${Math.round(n / 1024)} KB`;
   if (n < 1024 ** 3) return `${Math.round(n / 1024 ** 2)} MB`;
   return `${(n / 1024 ** 3).toFixed(1)} GB`;
+}
+
+// A dialog that disappears from the page when it closes. Returns { close, el }.
+export function dialog(title, content, { actions = [], wide = false, onClose } = {}) {
+  const el = h('dialog', { class: wide ? 'wide' : '', 'aria-label': title });
+  const close = () => el.close();
+  el.append(h('div', { class: 'dialog-body' }, h('div', { class: 'dialog-title' }, h('h2', {}, title), iconBtn('x', 'Close', close)), content,
+    actions.length ? h('div', { class: 'dialog-actions' }, h('span', { class: 'spacer' }), actions) : null));
+  el.addEventListener('close', () => {
+    el.remove();
+    if (onClose) onClose();
+  });
+  document.body.append(el);
+  el.showModal();
+  return { el, close };
+}
+
+export function button(text, onclick, { cls = '', name = '', busy = false, ...attrs } = {}) {
+  return h('button', { type: 'button', class: `btn ${cls}`, onclick, ...attrs, disabled: attrs.disabled || busy }, busy ? icon('loader', 'spin') : name ? icon(name) : null, text);
+}
+
+export function labelled(text, control, hint) {
+  return h('label', { class: 'field' }, h('span', {}, text), control, hint ? h('small', {}, hint) : null);
+}
+
+export function options(list, chosen) {
+  return list.map(([value, text]) => h('option', { value, selected: value === chosen }, text));
+}
+
+export function table(headers, rows) {
+  return h('div', { class: 'table-wrap' }, h('table', {},
+    h('thead', {}, h('tr', {}, headers.map((t) => h('th', { scope: 'col' }, t)))), h('tbody', {}, rows)));
+}
+
+export function ago(unixSeconds) {
+  if (!unixSeconds) return '';
+  const days = Math.floor((Date.now() / 1000 - unixSeconds) / 86400);
+  if (days < 1) return 'today';
+  if (days < 60) return days === 1 ? '1 day ago' : `${days} days ago`;
+  return days < 730 ? `${Math.floor(days / 30)} months ago` : `${Math.floor(days / 365)} years ago`;
 }

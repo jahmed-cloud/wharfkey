@@ -1,8 +1,11 @@
-// Wharfkey page: sidebar, five pages (apps, links, logins, ports, settings) and the app details panel.
+// Wharfkey page: sidebar, the app list with its details panel, links, logins, ports and settings.
+// Images, compose, volumes and networks are in manage.js; setup and sign-in in gate.js.
 
-import { $, APP_ICONS, api, bytes, copy, h, icon, iconBtn, paint, since, toast } from './ui.js';
+import { $, APP_ICONS, api, button, bytes, copy, dialog, h, icon, iconBtn, options, paint, since, table, toast } from './ui.js';
+import { createManagePages } from './manage.js';
+import { pass, passwordChoices } from './gate.js';
 import {
-  ENGINE, allLogins, allPorts, appMatches, buildApps, failed, hostOf, isOn, isOneShot, linkGroups, safeUrl, statusText,
+  allLogins, allPorts, appMatches, buildApps, failed, hostOf, isOn, isOneShot, linkGroups, safeUrl, statusText,
 } from './model.js';
 
 const PAGES = {
@@ -10,6 +13,11 @@ const PAGES = {
   links: { title: 'Links', icon: 'link' },
   logins: { title: 'Logins', icon: 'key' },
   ports: { title: 'Ports', icon: 'ports' },
+  compose: { title: 'Compose', icon: 'layers', group: 'Manage' },
+  images: { title: 'Images', icon: 'box' },
+  volumes: { title: 'Volumes', icon: 'database' },
+  networks: { title: 'Networks', icon: 'share' },
+  activity: { title: 'Activity', icon: 'logs' },
   settings: { title: 'Settings', icon: 'sliders' },
 };
 
@@ -23,11 +31,14 @@ const ui = {
   logs: { container: '', text: '', find: '', live: false },
   programs: { list: null, services: false, loading: false, error: '' },
   portCheck: { value: '', result: null },
+  conn: '', // the engine or server chosen on the Manage pages
+  command: { container: '', text: '', output: '', busy: false },
 };
 const redraw = () => {
   ui.rev += 1;
   render();
 };
+const manager = createManagePages({ ui, state: () => state, apps: () => apps, redraw, reload: () => load(), go: (...a) => go(...a) });
 
 // ---------------------------------------------------------------------------------------------
 // Address bar: #/apps/shop opens the details of shop, so a refresh keeps your place
@@ -48,7 +59,9 @@ function readHash() {
   if (target !== ui.open) {
     ui.tab = 'overview';
     ui.logs = { container: '', text: '', find: '', live: false };
+    ui.command = { container: '', text: '', output: '', busy: false };
   }
+  if (next !== ui.page) manager.visited(); // fetch the lists again
   ui.page = next;
   ui.open = target;
   if (next === 'ports' && !ui.programs.list) loadPrograms();
@@ -63,10 +76,12 @@ function link(url, text, cls = 'link') {
 }
 
 function secret(id, value, what) {
-  const shown = ui.shown.has(id);
+  if (!value) return h('span', { class: 'faint' }, 'Not shown');
+  const always = state.passwords === 'show';
+  const shown = always || ui.shown.has(id);
   return h('span', { class: 'value' },
     h('code', { class: shown ? '' : 'masked', title: shown ? value : null }, shown ? value : '••••••••'),
-    iconBtn(shown ? 'eyeOff' : 'eye', `${shown ? 'Hide' : 'Show'} ${what.toLowerCase()}`, () => {
+    always ? null : iconBtn(shown ? 'eyeOff' : 'eye', `${shown ? 'Hide' : 'Show'} ${what.toLowerCase()}`, () => {
       if (shown) ui.shown.delete(id);
       else ui.shown.add(id);
       redraw();
@@ -104,7 +119,7 @@ function empty(title, text, action) {
 }
 
 function cpuCell(containers) {
-  return h('span', { 'data-stats': containers.map((c) => `${c.engine}:${c.id.slice(0, 12)}`).join(' ') });
+  return h('span', { 'data-stats': containers.map((c) => `${c.conn}:${c.id.slice(0, 12)}`).join(' ') });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -135,7 +150,7 @@ function appRow(app) {
   h('div', { class: 'cell-app' }, tile(app.icon),
     h('span', { class: 'two-lines' },
       h('button', { type: 'button', class: 'name', 'aria-expanded': String(ui.open === app.key), 'data-fk': `row:${app.key}`, onclick: () => go('apps', ui.open === app.key ? '' : app.key) }, app.name),
-      h('small', {}, `${ENGINE[app.engine]}, ${app.engine === 'k8s' ? `namespace in ${app.context}` : app.containers.length === 1 ? '1 container' : `${app.containers.length} containers`}`))),
+      h('small', {}, `${app.place}, ${app.engine === 'k8s' ? `namespace in ${app.context}` : app.containers.length === 1 ? '1 container' : `${app.containers.length} containers`}`))),
   h('div', { class: 'cell-status' }, dot(app.status), h('span', {}, statusText(app))),
   h('div', { class: 'cell-address' },
     app.url ? h('span', { class: 'two-lines' }, link(app.url, hostOf(app.url), 'link mono'),
@@ -159,11 +174,12 @@ function appsPage() {
       },
     }, label[f], h('span', { class: 'count' }, found.filter(byFilter[f]).length)))),
     h('span', { class: 'spacer' }),
+    button('Run a container', () => manager.runDialog(), { cls: 'small' }),
     on.length ? h('button', { type: 'button', class: 'btn small', disabled: ui.busy.has('all'), onclick: stopAll }, icon(ui.busy.has('all') ? 'loader' : 'stop', ui.busy.has('all') ? 'spin' : ''), 'Stop all') : null);
   if (!apps.length) return [empty('No apps found yet', 'Containers and workloads show up here by themselves a few seconds after you create them.')];
   return [bar, shown.length
     ? h('div', { class: 'app-list' },
-      h('div', { class: 'app-head', 'aria-hidden': 'true' }, h('span', {}, 'App'), h('span', {}, 'Status'), h('span', {}, 'Address'), h('span', { title: '100% is one full processor core' }, 'CPU'), h('span')),
+      h('div', { class: 'app-head', 'aria-hidden': 'true' }, h('span', {}, 'App'), h('span', {}, 'Status'), h('span', {}, 'Address'), h('span', { title: '100% is one full processor core' }, 'Load'), h('span')),
       shown.map(appRow))
     : empty('Nothing here', ui.words ? `No app matches “${ui.words}”.` : ui.filter === 'running' ? 'No app is running.' : 'Every app is running.')];
 }
@@ -179,7 +195,7 @@ function addressRow(app, a) {
   return h('li', {},
     h('span', { class: 'two-lines' }, a.url ? link(a.url, a.label, 'link mono') : h('code', {}, a.label), h('small', {}, a.url ? a.service : `${a.service}, ${a.kind}`)),
     h('span', { class: 'end' }, tags,
-      a.url ? iconBtn('copy', 'Copy URL', () => copy(a.url, 'URL')) : iconBtn('copy', 'Copy connection string, with its login', () => copy(a.connection, 'Connection string')),
+      !a.url && !a.connection ? null : a.url ? iconBtn('copy', 'Copy URL', () => copy(a.url, 'URL')) : iconBtn('copy', 'Copy connection string, with its login', () => copy(a.connection, 'Connection string')),
       a.forwardKey ? iconBtn('x', 'Stop forwarding', () => save('POST', '/api/k8s/forward/stop', { key: a.forwardKey })) : null));
 }
 
@@ -202,11 +218,11 @@ function overviewTab(app) {
     }, icon(ui.busy.has(`fwd:${f.key}`) ? 'loader' : 'plug', ui.busy.has(`fwd:${f.key}`) ? 'spin' : ''), `${f.service}:${f.port}`))) : null));
 
   const boxes = [];
-  if (s && (s.url || s.username || s.password)) {
+  if (s && (s.url || s.username || s.password || s.hasPassword)) {
     boxes.push(loginBox('Saved by you', '', [
       s.url && ['URL', link(s.url, hostOf(s.url))],
       s.username && ['ID', plain(s.username, 'ID')],
-      s.password && ['Password', secret(`saved|${app.key}`, s.password, 'Password')],
+      (s.password || s.hasPassword) && ['Password', secret(`saved|${app.key}`, s.password, 'Password')],
     ]));
   }
   for (const l of app.logins) {
@@ -217,7 +233,7 @@ function overviewTab(app) {
   }
   parts.push(h('section', {},
     h('div', { class: 'section-head' }, h('h3', {}, 'Logins'), h('button', { type: 'button', class: 'btn small quiet', onclick: () => editApp(app) }, s ? 'Edit yours' : 'Add your own')),
-    boxes.length ? boxes : h('p', { class: 'faint' }, 'None found in the container settings.')));
+    boxes.length ? boxes : h('p', { class: 'faint' }, state.passwords === 'never' ? 'Wharfkey is set to never show logins from containers.' : 'None found in the container settings.')));
 
   if (s && s.notes) parts.push(h('section', {}, h('h3', {}, 'Notes'), h('p', { class: 'notes' }, s.notes)));
 
@@ -228,7 +244,7 @@ function overviewTab(app) {
     parts.push(h('section', {}, det));
   }
 
-  if (app.engine !== 'k8s') {
+  if (app.conn === 'podman' || app.conn === 'docker') {
     parts.push(h('section', {}, h('h3', {}, 'Options'),
       toggle(app.autostart, 'Start this app when I sign in to Windows', (ev) => save('PUT', '/api/autostart', { key: app.key, on: ev.target.checked }), `auto:${app.key}`)));
   }
@@ -260,7 +276,9 @@ function containersTab(app) {
         iconBtn('logs', `Logs of ${c.service}`, () => {
           ui.tab = 'logs';
           openLogs(c.id);
-        })));
+        }),
+        c.engine === 'k8s' ? null : iconBtn('info', `All settings of ${c.service}`, () => inspect(c)),
+        c.engine === 'k8s' ? null : iconBtn('trash', `Remove ${c.service}`, () => removeContainer(app, c), { disabled: Boolean(busy) })));
   }));
 }
 
@@ -289,8 +307,54 @@ function logsTab(app) {
   ];
 }
 
+// One command at a time. A full terminal would need a second program running inside the container.
+function commandTab(app) {
+  const on = app.containers.filter((c) => c.state === 'running');
+  const cmd = ui.command;
+  if (!on.length) return h('p', { class: 'faint pad-top' }, 'Start the app first. Commands run inside a running container.');
+  if (!on.some((c) => c.id === cmd.container)) cmd.container = (on.find((c) => c === mainContainer(app)) || on[0]).id;
+  return [
+    h('form', { class: 'log-tools', onsubmit: async (ev) => {
+      ev.preventDefault();
+      Object.assign(cmd, { busy: true, output: '' });
+      redraw();
+      try {
+        const r = await api('POST', '/api/containers/exec', { conn: app.conn, id: cmd.container, command: cmd.text });
+        cmd.output = `${r.output || '(no output)'}${r.exitCode ? `\n(ended with code ${r.exitCode})` : ''}`;
+      } catch (e) {
+        cmd.output = e.message;
+      }
+      cmd.busy = false;
+      redraw();
+    } },
+    h('select', { 'aria-label': 'Container', 'data-fk': 'cmd-pick', onchange: (ev) => { cmd.container = ev.target.value; } }, options(on.map((c) => [c.id, c.service]), cmd.container)),
+    h('input', { class: 'mono grow', placeholder: 'ls -la /', 'aria-label': 'Command', value: cmd.text, spellcheck: 'false', autocomplete: 'off', 'data-fk': 'cmd-text', oninput: (ev) => { cmd.text = ev.target.value; } }),
+    h('button', { type: 'submit', class: 'btn', disabled: cmd.busy }, cmd.busy ? icon('loader', 'spin') : null, 'Run')),
+    h('pre', { class: 'output', tabindex: '0', 'aria-label': 'Output' }, cmd.output || 'The output shows up here.'),
+  ];
+}
+
+async function inspect(c) {
+  try {
+    const info = await api('GET', `/api/containers/inspect?conn=${c.conn}&id=${c.id}`);
+    const text = JSON.stringify(info, null, 2);
+    dialog(`Settings of ${c.name}`, h('pre', { class: 'output tall', tabindex: '0' }, text), { wide: true, actions: [button('Copy', () => copy(text, 'Settings'))] });
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function removeContainer(app, c) {
+  if (!confirm(`Remove the container ${c.name}${c.state === 'running' ? ', which is running' : ''}?\n\nEverything stored only inside it is lost. Named volumes are kept.`)) return undefined;
+  return whileBusy(`item:${c.id}`, 'remove', async () => {
+    await api('POST', '/api/containers/remove', { conn: c.conn, id: c.id });
+    toast(`Removed ${c.name}`);
+    if (app.containers.length === 1) go('apps');
+  });
+}
+
 function detailPanel(app) {
-  const tabs = { overview: 'Overview', containers: app.engine === 'k8s' ? 'Workloads' : 'Containers', logs: 'Logs' };
+  const tabs = { overview: 'Overview', containers: app.engine === 'k8s' ? 'Workloads' : 'Containers', logs: 'Logs', ...(app.engine === 'k8s' ? {} : { command: 'Command' }) };
   const busy = ui.busy.has(`app:${app.key}`);
   return [
     h('div', { class: 'detail-head' }, tile(app.icon),
@@ -309,7 +373,7 @@ function detailPanel(app) {
         else redraw();
       },
     }, text))),
-    h('div', { class: `tab-body ${ui.tab}`, role: 'tabpanel' }, ui.tab === 'overview' ? overviewTab(app) : ui.tab === 'containers' ? containersTab(app) : logsTab(app)),
+    h('div', { class: `tab-body ${ui.tab}`, role: 'tabpanel' }, ui.tab === 'overview' ? overviewTab(app) : ui.tab === 'containers' ? containersTab(app) : ui.tab === 'command' ? commandTab(app) : logsTab(app)),
   ];
 }
 
@@ -365,9 +429,9 @@ function linkCard(l) {
         h('small', {}, url ? hostOf(url) : 'No URL', l.reach === 'up' ? ', answering' : l.reach === 'down' ? h('span', { class: 'warn' }, ', not answering') : '')),
       pinButton(`link:${l.id}`, state.pins.includes(`link:${l.id}`), l.name),
       iconBtn('edit', `Edit ${l.name}`, () => editLink(l))),
-    l.username || l.password ? h('dl', {},
+    l.username || l.password || l.hasPassword ? h('dl', {},
       l.username ? [h('dt', {}, 'ID'), h('dd', {}, plain(l.username, 'ID'))] : null,
-      l.password ? [h('dt', {}, 'Password'), h('dd', {}, secret(`link|${l.id}`, l.password, 'Password'))] : null) : null,
+      l.password || l.hasPassword ? [h('dt', {}, 'Password'), h('dd', {}, secret(`link|${l.id}`, l.password, 'Password'))] : null) : null,
     l.notes ? h('p', { class: 'notes' }, l.notes) : null);
 }
 
@@ -386,21 +450,16 @@ function linksPage() {
 // ---------------------------------------------------------------------------------------------
 // Logins page
 
-function table(headers, rows) {
-  return h('div', { class: 'table-wrap' }, h('table', {},
-    h('thead', {}, h('tr', {}, headers.map((t) => h('th', { scope: 'col' }, t)))), h('tbody', {}, rows)));
-}
-
 function loginsPage() {
   const all = allLogins(state, apps);
   const rows = all.filter((r) => !ui.words || `${r.app} ${r.label} ${r.user} ${r.url}`.toLowerCase().includes(ui.words));
-  if (!all.length) return empty('No logins yet', 'Logins found in your containers and the ones you save show up here.');
+  if (!all.length) return state.passwords === 'never' ? empty('Logins are not shown', 'Wharfkey is set to never show passwords. You can change that in Settings.') : empty('No logins yet', 'Logins found in your containers and the ones you save show up here.');
   if (!rows.length) return empty('Nothing here', `No login matches “${ui.words}”.`);
   return table(['App', 'Login', 'ID', 'Password', 'Address'], rows.map((r, i) => h('tr', { class: i && rows[i - 1].app === r.app ? 'same' : '' },
     h('td', {}, h('button', { type: 'button', class: 'name', onclick: () => (r.appKey ? go('apps', r.appKey) : editLink(r.link)) }, r.app)),
     h('td', {}, r.label),
     h('td', {}, r.user ? plain(r.user, 'ID') : none()),
-    h('td', {}, r.password ? secret(r.id, r.password, r.token ? 'Token' : 'Password') : none()),
+    h('td', {}, r.password || r.hasPassword ? secret(r.id, r.password, r.token ? 'Token' : 'Password') : none()),
     h('td', {}, r.url ? link(r.url, hostOf(r.url), 'link mono') : r.address ? h('code', {}, r.address) : none()))));
 }
 
@@ -439,13 +498,13 @@ function portsPage() {
     h('section', {}, h('h2', {}, 'Ports of your apps'),
       rows.length ? table(['Port', 'App', 'Part', 'Kind', 'Status', 'Reachable from', ''], rows.map((p) => h('tr', {},
         h('td', { class: 'mono' }, p.url ? link(p.url, String(p.port), 'link mono') : String(p.port)),
-        h('td', {}, h('button', { type: 'button', class: 'name', onclick: () => go('apps', p.appKey) }, p.app)),
+        h('td', {}, h('button', { type: 'button', class: 'name', onclick: () => go('apps', p.appKey) }, p.app), p.server ? h('small', { class: 'block' }, `on ${p.server}`) : null),
         h('td', {}, p.service),
         h('td', {}, p.kind === 'http' ? 'Web page' : p.kind),
         h('td', {}, h('span', { class: 'status-line' }, dot(p.on ? 'running' : ''), p.on ? 'Running' : 'Stopped'),
           p.sharedWith && p.sharedWith.length ? h('small', { class: 'bad block' }, `Clashes with ${p.sharedWith.join(', ')}`) : null),
-        h('td', {}, p.lanExposed ? h('span', { class: 'tag warn' }, 'Your network') : 'This PC'),
-        h('td', { class: 'right' }, iconBtn('copy', p.url ? 'Copy URL' : 'Copy connection string, with its login', () => copy(p.url || p.connection, p.url ? 'URL' : 'Connection string'))))))
+        h('td', {}, p.server ? (p.url || p.connection ? 'Your network' : `Only ${p.server}`) : p.lanExposed ? h('span', { class: 'tag warn' }, 'Your network') : 'This PC'),
+        h('td', { class: 'right' }, !p.url && !p.connection ? null : iconBtn('copy', p.url ? 'Copy URL' : 'Copy connection string, with its login', () => copy(p.url || p.connection, p.url ? 'URL' : 'Connection string'))))))
         : h('p', { class: 'faint' }, ui.words ? 'No port matches.' : 'No app publishes a port.')),
     h('section', {},
       h('div', { class: 'section-head' }, h('h2', {}, 'Other programs on this PC'),
@@ -500,11 +559,12 @@ function settingsPage() {
   const working = ui.busy.get('machine');
   const machineBtn = (action, text) => h('button', { type: 'button', class: 'btn small', disabled: Boolean(working), onclick: () => machine(action) }, working === action ? icon('loader', 'spin') : null, text);
   const machineOn = p.machine && p.machine.state === 'running';
-  const own = apps.filter((a) => a.engine !== 'k8s');
+  const own = apps.filter((a) => a.conn === 'podman' || a.conn === 'docker');
   const theme = document.documentElement.dataset.theme || 'system';
   const report = state.autostart.report;
   return [
-    h('section', {}, h('h2', {}, 'Where apps come from'), h('div', { class: 'panel' },
+    passwordsAndSignIn(),
+    h('section', {}, h('div', { class: 'section-head' }, h('h2', {}, 'Where apps come from'), button('Add a server', () => manager.serverDialog(), { cls: 'small' })), h('div', { class: 'panel' },
       setting('Podman', p.ok ? 'running' : p.installed ? 'error' : '', !p.installed ? 'Not installed.' : p.ok ? `Running, ${p.count} containers.` : machineOn ? 'Running, but not answering. A restart usually fixes this.' : `The Podman machine is ${p.machine ? p.machine.state : 'not answering'}.`,
         p.installed && machineOn ? [machineBtn('restart', 'Restart'), machineBtn('stop', 'Stop')] : p.installed ? machineBtn('start', 'Start') : null),
       setting('Docker', d.available && !d.isPodman ? (d.ok ? 'running' : 'error') : '', d.available && d.isPodman ? 'Podman answers Docker’s address on this PC, so its containers are listed once, under Podman.'
@@ -514,22 +574,65 @@ function settingsPage() {
         : k.installed === null || k.loading ? 'Checking…' : !k.contexts.length ? 'kubectl is installed, but no cluster is set up yet.' : 'Local clusters are on by default. Turn on a remote one only if you mean to: Stop scales its workloads to 0.'),
       k.installed && k.contexts.length ? h('div', { class: 'setting-list' },
         k.contexts.map((c) => h('div', {}, toggle(c.enabled, `${c.name} (${c.local ? 'local' : 'remote'})`, (ev) => kubeContext(c, ev.target.checked), `ctx:${c.name}`), c.error ? h('small', { class: 'bad block' }, c.error) : null)),
-        toggle(k.showSystemNamespaces, 'Show system namespaces', (ev) => save('PUT', '/api/settings/kube', { showSystemNamespaces: ev.target.checked }), 'sys-ns')) : null)),
+        toggle(k.showSystemNamespaces, 'Show system namespaces', (ev) => save('PUT', '/api/settings/kube', { showSystemNamespaces: ev.target.checked }), 'sys-ns')) : null,
+      state.servers.map((s) => setting(s.name, s.ok ? 'running' : s.status.pending ? 'starting' : 'error', `${{ ssh: 'SSH', tls: 'Docker with certificates', tcp: 'Open Docker port' }[s.type]} to ${s.user ? `${s.user}@` : ''}${s.host}${s.port ? `:${s.port}` : ''}. ${s.ok ? `${s.status.name} ${s.status.version}, ${s.count} containers.` : s.status.reason}`,
+        button('Disconnect', () => {
+          if (confirm(`Remove ${s.name} from Wharfkey? Nothing on the server changes.`)) save('DELETE', '/api/servers', { conn: s.conn });
+        }, { cls: 'small' }))))),
 
     h('section', {}, h('h2', {}, 'When I sign in to Windows'), h('div', { class: 'panel' },
       h('div', { class: 'setting-list first' },
+        state.startup.supported ? toggle(state.startup.on, 'Start Wharfkey', (ev) => save('PUT', '/api/settings/startup', { on: ev.target.checked }), 'auto:wharfkey') : null,
         toggle(state.autostart.podman, 'Start Podman', (ev) => save('PUT', '/api/autostart', { podman: ev.target.checked }), 'auto:podman'),
         own.map((a) => toggle(a.autostart, `Start ${a.name}`, (ev) => save('PUT', '/api/autostart', { key: a.key, on: ev.target.checked }), `auto:${a.key}`))),
-      h('p', { class: 'hint pad' }, 'Turning on an app starts Podman too when the app needs it. This needs the Wharfkey shortcut in your Startup folder.'),
+      h('p', { class: 'hint pad' }, state.startup.supported && !state.startup.on && (state.autostart.podman || state.autostart.apps.length) ? h('span', { class: 'warn' }, 'Turn on “Start Wharfkey” as well: it is what starts the others.') : 'Turning on an app starts Podman too when the app needs it.'),
       report.ranAt ? h('div', { class: 'report' }, h('b', {}, `Last sign-in, ${new Date(report.ranAt).toLocaleString()}`), report.lines.map((l) => h('p', { class: l.ok ? '' : 'bad' }, l.text)), report.running ? h('p', {}, 'Still working…') : null) : null)),
 
     h('section', {}, h('h2', {}, 'Appearance'), h('div', { class: 'panel' }, setting('Theme', null, '',
       h('select', { 'aria-label': 'Theme', 'data-fk': 'theme', onchange: (ev) => setTheme(ev.target.value) }, [['system', 'Same as Windows'], ['light', 'Light'], ['dark', 'Dark']].map(([v, t]) => h('option', { value: v, selected: theme === v }, t)))))),
 
-    h('section', {}, h('h2', {}, 'Backup'), h('div', { class: 'panel' }, setting('Links and saved logins', null, 'The file contains your saved passwords as plain text, so keep it somewhere private. Loading a file adds to what you have.',
+    h('section', {}, h('h2', {}, 'Backup'), h('div', { class: 'panel' }, setting('Links and saved logins', null, state.passwords === 'never' ? 'The file leaves out passwords, because they are never shown. Loading a file adds to what you have.' : 'The file contains your saved passwords as plain text, so keep it somewhere private. Loading a file adds to what you have.',
       h('button', { type: 'button', class: 'btn small', onclick: downloadBackup }, 'Download'),
       h('button', { type: 'button', class: 'btn small', onclick: loadBackup }, 'Load a file')))),
   ];
+}
+
+function passwordsAndSignIn() {
+  const setMode = async (mode) => {
+    if (mode === 'show' && state.signIn && !confirm('Show all passwords straight away? Only do this on a test server or your own test PC.')) return redraw();
+    return save('PUT', '/api/settings/passwords', { mode });
+  };
+  const change = () => {
+    const on = Boolean(state.signIn);
+    const problem = h('p', { class: 'bad', role: 'alert' });
+    const input = (name, text, type, complete, hint) => h('label', { class: 'field' }, h('span', {}, text), h('input', { name, type, autocomplete: complete, value: name === 'user' ? state.signIn : '' }), hint ? h('small', {}, hint) : null);
+    const f = h('form', { class: 'form' }, on ? input('current', 'Current password', 'password', 'current-password') : null, input('user', 'ID', 'text', 'username'), input('password', on ? 'New password' : 'Password', 'password', 'new-password', 'At least 8 characters'), problem);
+    const send = async (user) => {
+      const v = (n) => (f.elements.namedItem(n) ? f.elements.namedItem(n).value : '');
+      if (user && !v('user').trim()) {
+        problem.textContent = 'Choose an ID.';
+        return;
+      }
+      try {
+        await api('PUT', '/api/settings/login', { user: user ? v('user') : '', password: v('password'), current: v('current') });
+      } catch (e) {
+        problem.textContent = e.message;
+        return;
+      }
+      box.close();
+      toast(user ? 'Sign-in saved' : 'Sign-in is off');
+      load();
+    };
+    f.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      send(true);
+    });
+    const box = dialog('Sign-in to Wharfkey', f, { actions: [on ? button('Turn off sign-in', () => send(false)) : null, button('Save', () => send(true), { cls: 'primary' })] });
+  };
+  return h('section', {}, h('h2', {}, 'Passwords and sign-in'), h('div', { class: 'panel' },
+    h('div', { class: 'setting-list first' }, h('b', {}, 'Passwords on the page'), passwordChoices(state.passwords, setMode)),
+    setting('Sign-in to Wharfkey', null, state.signIn ? `On, as ${state.signIn}. The page asks for the ID and password.` : 'Off. That is fine on your own PC: the page can only be opened from this machine. Turn it on if others use this PC, or if it holds real logins.',
+      button(state.signIn ? 'Change' : 'Turn on', change, { cls: 'small' }))));
 }
 
 function setTheme(value) {
@@ -576,10 +679,15 @@ function loadBackup() {
 // ---------------------------------------------------------------------------------------------
 // Sidebar, banner and drawing
 
+async function signOut() {
+  await api('DELETE', '/api/session').catch(() => {});
+  location.reload();
+}
+
 function sidebar() {
-  const counts = { apps: apps.length, links: state.custom.length, logins: allLogins(state, apps).length };
-  paint($('#nav'), JSON.stringify([ui.page, counts]), () => Object.entries(PAGES).map(([id, p]) => h('a', { href: `#/${id}`, 'aria-current': ui.page === id ? 'page' : null, 'data-fk': `nav:${id}` },
-    icon(p.icon), h('span', {}, p.title), counts[id] ? h('span', { class: 'count' }, counts[id]) : null)));
+  const counts = { apps: apps.length, links: state.custom.length, logins: allLogins(state, apps).length, activity: state.jobs.filter((j) => j.status === 'running').length };
+  paint($('#nav'), JSON.stringify([ui.page, counts]), () => Object.entries(PAGES).map(([id, p]) => [p.group ? h('h2', {}, p.group) : null, h('a', { href: `#/${id}`, 'aria-current': ui.page === id ? 'page' : null, 'data-fk': `nav:${id}` },
+    icon(p.icon), h('span', {}, p.title), counts[id] ? h('span', { class: 'count' }, counts[id]) : null)]));
 
   const pins = [
     ...apps.filter((a) => a.pinned).map((a) => ({ name: a.name, icon: a.icon, url: a.anyOn ? a.url : '', key: a.key, status: a.status })),
@@ -594,8 +702,10 @@ function sidebar() {
     p.installed && ['Podman', p.ok ? 'running' : 'error', p.ok ? 'running' : 'needs attention'],
     d.available && !d.isPodman && ['Docker', d.ok ? 'running' : 'error', d.ok ? 'running' : 'needs attention'],
     k.installed && k.contexts.some((c) => c.enabled) && ['Kubernetes', k.contexts.some((c) => c.enabled && c.error) ? 'error' : 'running', k.contexts.some((c) => c.enabled && c.error) ? 'needs attention' : 'connected'],
+    ...state.servers.map((s) => [s.name, s.ok ? 'running' : s.status.pending ? 'starting' : 'error', s.ok ? 'connected' : s.status.pending ? 'connecting' : 'not reachable']),
   ].filter(Boolean);
-  paint($('#engines'), JSON.stringify(engines), () => engines.map(([name, status, text]) => h('a', { href: '#/settings' }, dot(status), `${name} ${text}`)));
+  paint($('#engines'), JSON.stringify([engines, state.signIn]), () => [engines.map(([name, status, text]) => h('a', { href: '#/settings' }, dot(status), `${name} ${text}`)),
+    state.signIn ? button('Sign out', signOut, { cls: 'small quiet', name: 'signout' }) : null]);
 }
 
 function banner() {
@@ -621,6 +731,11 @@ function subtitle() {
     case 'links': return 'Your own addresses, with their logins';
     case 'logins': return 'Every ID and password in one place';
     case 'ports': return 'Which program uses which port';
+    case 'compose': return 'Several containers, described in one file';
+    case 'images': return 'Pull, store and clean up';
+    case 'volumes': return 'Data that outlives its container';
+    case 'networks': return 'Which containers can reach each other';
+    case 'activity': return 'Tasks since Wharfkey was started';
     default: return '';
   }
 }
@@ -631,11 +746,11 @@ function render() {
   sidebar();
   $('#title').textContent = PAGES[ui.page].title;
   $('#subtitle').textContent = subtitle();
-  $('#search').hidden = ui.page === 'settings';
+  $('#search').hidden = ui.page === 'settings' || ui.page === 'activity';
   $('#add-link').hidden = ui.page !== 'links';
   document.title = `${PAGES[ui.page].title} · Wharfkey`;
 
-  const pages = { apps: appsPage, links: linksPage, logins: loginsPage, ports: portsPage, settings: settingsPage };
+  const pages = { apps: appsPage, links: linksPage, logins: loginsPage, ports: portsPage, settings: settingsPage, ...manager.pages };
   const signature = JSON.stringify([ui.page, ui.rev, state]);
   $('#page').className = `page-${ui.page}`;
   paint($('#page'), signature, () => pages[ui.page]());
@@ -656,7 +771,8 @@ function fillStats() {
     const memory = found.reduce((n, s) => n + s.memory, 0);
     const total = cpu.reduce((n, s) => n + s.cpu, 0);
     const text = cpu.length ? `${total < 10 ? total.toFixed(1) : Math.round(total)}%` : '–';
-    el.textContent = memory ? `${text}, ${bytes(memory)}` : text;
+    const parts = [text, memory ? h('small', {}, bytes(memory)) : ''];
+    if (el.textContent !== parts.map((p) => p.textContent ?? p).join('')) el.replaceChildren(...parts);
   }
 }
 
@@ -664,12 +780,11 @@ function fillStats() {
 // Talking to the server
 
 function ref(c) {
-  if (c.engine === 'podman') return { engine: 'podman', name: c.name };
-  if (c.engine === 'docker') return { engine: 'docker', id: c.id };
-  return { engine: 'k8s', context: c.context, namespace: c.namespace, kind: c.kind, name: c.name };
+  if (c.conn === 'k8s') return { conn: 'k8s', context: c.context, namespace: c.namespace, kind: c.kind, name: c.name };
+  return { conn: c.conn, id: c.id, name: c.name };
 }
 
-const groupRef = (app) => (app.engine === 'k8s' ? { engine: 'k8s', context: app.context, namespace: app.namespace } : { engine: app.engine, group: app.key });
+const groupRef = (app) => (app.conn === 'k8s' ? { conn: 'k8s', context: app.context, namespace: app.namespace } : { conn: app.conn, group: app.key });
 
 async function load() {
   try {
@@ -677,9 +792,10 @@ async function load() {
     offline = '';
     apps = buildApps(state);
   } catch (e) {
+    if (e.status === 401) return pass(load); // signed out, or the server was restarted
     offline = e.message;
   }
-  render();
+  return render();
 }
 
 async function loadStats() {
@@ -807,6 +923,7 @@ function openEditor({ title, entry, isLink, canDelete, fallbackIcon, onSave, onD
   $('#editor-title').textContent = title;
   $('#editor-name-row').hidden = !isLink;
   for (const name of ['name', 'category', 'url', 'username', 'password', 'notes']) field(name).value = entry[name] || '';
+  field('password').placeholder = entry.hasPassword ? 'Saved, not shown. Leave empty to keep it.' : '';
   $('#categories').replaceChildren(...[...new Set(state.custom.map((l) => l.category).filter(Boolean))].sort().map((c) => h('option', { value: c })));
   chosenIcon = entry.icon || '';
   drawIcons(fallbackIcon);
@@ -818,8 +935,8 @@ function openEditor({ title, entry, isLink, canDelete, fallbackIcon, onSave, onD
 function editLink(item, prefill) {
   openEditor({
     title: item ? 'Edit link' : 'Add link', entry: item || prefill || {}, isLink: true, canDelete: Boolean(item), fallbackIcon: 'link',
-    onSave: (body) => (item ? api('PUT', `/api/vault/custom/${item.id}`, body) : api('POST', '/api/vault/custom', body)),
-    onDelete: () => api('DELETE', `/api/vault/custom/${item.id}`),
+    onSave: (body) => (item ? api('PUT', '/api/vault/custom', { id: item.id, ...body }) : api('POST', '/api/vault/custom', body)),
+    onDelete: () => api('DELETE', '/api/vault/custom', { id: item.id }),
   });
 }
 
@@ -868,7 +985,7 @@ $('#search').addEventListener('input', (ev) => {
 });
 $('#add-link').addEventListener('click', () => editLink(null));
 document.addEventListener('keydown', (ev) => {
-  if ($('#editor').open || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+  if (document.querySelector('dialog[open]') || !$('#gate').hidden || ev.ctrlKey || ev.altKey || ev.metaKey) return;
   const typing = ev.target.closest && ev.target.closest('input, textarea, select');
   if (ev.key === '/' && !typing && !$('#search').hidden) {
     ev.preventDefault();
@@ -881,7 +998,10 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('hashchange', readHash);
 
 readHash();
-load().then(loadStats);
-setInterval(() => {
-  if (!document.hidden) load().then(loadStats);
-}, 5000);
+pass(async () => {
+  await load();
+  await loadStats();
+  setInterval(() => {
+    if (!document.hidden && $('#gate').hidden) load().then(loadStats);
+  }, 5000);
+});

@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const { EventEmitter } = require('node:events');
 
+const { createClient } = require('../lib/client');
 const { createDocker } = require('../lib/docker');
 const { createKube } = require('../lib/kube');
 
@@ -47,7 +48,8 @@ async function fakeDocker(platform = 'Docker Engine - Community') {
     return json({ message: 'no' });
   });
   await new Promise((r) => { srv.listen(0, '127.0.0.1', r); });
-  return { docker: createDocker({ host: `tcp://127.0.0.1:${srv.address().port}` }), posts, close: () => { srv.closeAllConnections(); srv.close(); } };
+  const client = createClient({ host: '127.0.0.1', port: srv.address().port });
+  return { client, docker: createDocker({ client }), posts, close: () => { client.close(); srv.closeAllConnections(); srv.close(); } };
 }
 
 test('docker: containers, logins, order, CPU and logs', async () => {
@@ -70,6 +72,14 @@ test('docker: an API served by Podman is not listed twice', async () => {
   const { docker, close } = await fakeDocker('Podman Engine');
   assert.deepEqual((await docker.list()).items, []);
   assert.deepEqual(await docker.stats(), []);
+  close();
+});
+
+test('docker on a server: addresses point at the server, and local-only ports say so', async () => {
+  const { client, close } = await fakeDocker('Podman Engine');
+  const { items: [web, db] } = await createDocker({ client, conn: 'srv-1', place: 'Test server', server: 'box.lan' }).list();
+  assert.deepEqual([web.group, web.place, web.published[0].url, web.published[0].lanExposed], ['srv-1:shop', 'Test server', 'http://box.lan:8088', false]);
+  assert.deepEqual([db.published[0].url, db.published[0].connection, db.published[0].note], ['', '', 'Only reachable on the server itself']);
   close();
 });
 

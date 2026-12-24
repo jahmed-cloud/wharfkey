@@ -1,7 +1,5 @@
 // Turns the raw state from the server into apps, logins and ports. No page code in here.
 
-export const ENGINE = { podman: 'Podman', docker: 'Docker', k8s: 'Kubernetes' };
-
 const ONE_SHOT = /migrat|init|seed|setup|bootstrap|provision/i;
 const STOPPED_BY_SIGNAL = new Set([130, 137, 143]); // how a normal "stop" often ends
 
@@ -33,7 +31,7 @@ export function buildApps(state) {
   for (const c of state.items) {
     if (!map.has(c.group)) {
       map.set(c.group, {
-        key: c.group, name: c.groupLabel, engine: c.engine, kind: c.groupKind, context: c.context, namespace: c.namespace,
+        key: c.group, name: c.groupLabel, engine: c.engine, conn: c.conn, place: c.place, kind: c.groupKind, context: c.context, namespace: c.namespace,
         folder: c.workingDir || '', containers: [],
       });
     }
@@ -147,7 +145,7 @@ export function statusText(app) {
 export function appMatches(app, words) {
   if (!words) return true;
   const saved = app.saved || {};
-  return [app.name, app.folder, ENGINE[app.engine], app.context, saved.url, saved.notes, saved.username,
+  return [app.name, app.folder, app.place, app.context, saved.url, saved.notes, saved.username,
     ...app.containers.flatMap((c) => [c.name, c.service, c.image]),
     ...app.addresses.map((a) => `${a.label} ${a.kind}`)].join(' ').toLowerCase().includes(words);
 }
@@ -157,20 +155,20 @@ export function allLogins(state, apps) {
   const rows = [];
   for (const app of apps) {
     const s = app.saved;
-    if (s && (s.username || s.password)) rows.push({ id: `saved|${app.key}`, app: app.name, appKey: app.key, url: app.url, label: 'Saved by you', user: s.username, password: s.password });
+    if (s && (s.username || s.password || s.hasPassword)) rows.push({ id: `saved|${app.key}`, app: app.name, appKey: app.key, url: app.url, label: 'Saved by you', user: s.username, password: s.password, hasPassword: s.hasPassword });
     for (const l of app.logins) {
       if (s && s.username === l.user && s.password === l.password) continue;
       rows.push({ id: l.id, app: app.name, appKey: app.key, ...whereToUse(app, l), label: l.label, user: l.user, password: l.password, token: l.token });
     }
   }
   for (const link of state.custom) {
-    if (link.username || link.password) rows.push({ id: `link|${link.id}`, app: link.name, link, url: safeUrl(link.url), label: 'Saved link', user: link.username, password: link.password });
+    if (link.username || link.password || link.hasPassword) rows.push({ id: `link|${link.id}`, app: link.name, link, url: safeUrl(link.url), label: 'Saved link', user: link.username, password: link.password, hasPassword: link.hasPassword });
   }
   return rows;
 }
 
 export function allPorts(apps) {
-  return apps.flatMap((app) => app.addresses.map((a) => ({ ...a, app: app.name, appKey: app.key })))
+  return apps.flatMap((app) => app.addresses.map((a) => ({ ...a, app: app.name, appKey: app.key, server: String(app.conn).startsWith('srv-') ? app.place : '' })))
     .map((a) => ({ ...a, port: a.hostPort || Number((a.label.match(/:(\d+)$/) || [])[1]) || 0 }))
     .sort((a, b) => a.port - b.port || a.app.localeCompare(b.app));
 }

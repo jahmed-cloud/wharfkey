@@ -1,0 +1,469 @@
+// Compose, Images, Volumes, Networks and Activity pages, with their dialogs.
+
+import { ago, api, button, bytes, copy, dialog, h, icon, iconBtn, labelled, options, table, toast } from './ui.js';
+
+const LOCAL = new Set(['podman', 'docker']);
+
+export function connectionsOf(state) {
+  return [
+    state.podman.installed && { conn: 'podman', name: 'Podman', ok: state.podman.ok },
+    state.docker.available && !state.docker.isPodman && { conn: 'docker', name: 'Docker', ok: state.docker.ok },
+    ...state.servers.map((s) => ({ conn: s.conn, name: s.name, ok: s.ok, type: s.type })),
+  ].filter(Boolean);
+}
+
+// app: { ui, state(), apps(), redraw(), reload(), go() }
+export function createManagePages(app) {
+  const { ui } = app;
+  const data = new Map(); // "images:podman" -> { value, error, loading }
+  const pick = { image: '', filter: 'named', results: null, searching: false, volume: '', network: '' };
+
+  const all = () => connectionsOf(app.state());
+  function conn() {
+    const list = all();
+    if (!list.some((c) => c.conn === ui.conn)) ui.conn = (list.find((c) => c.ok) || list[0] || { conn: '' }).conn;
+    return ui.conn;
+  }
+  const nameOf = (id) => (all().find((c) => c.conn === id) || { name: '' }).name;
+
+  // Loads once per page visit; "again" keeps showing the old list while the new one is on its way.
+  function get(key, path, again) {
+    const d = data.get(key) || { value: null, error: '', loading: false, fresh: false };
+    data.set(key, d);
+    if ((d.fresh && !again) || d.loading) return d;
+    Object.assign(d, { loading: true, fresh: true });
+    api('GET', path).then((value) => Object.assign(d, { value, error: '' }), (e) => Object.assign(d, { error: e.message }))
+      .then(() => {
+        d.loading = false;
+        app.redraw();
+      });
+    return d;
+  }
+  function stale() {
+    for (const d of data.values()) d.fresh = false;
+  }
+
+  async function doIt(work, message) {
+    try {
+      const r = await work();
+      if (message) toast(typeof message === 'function' ? message(r) : message);
+      return r;
+    } catch (e) {
+      toast(e.message, true);
+      return undefined;
+    } finally {
+      stale();
+      app.redraw();
+      app.reload();
+    }
+  }
+
+  // -- Tasks with live output ------------------------------------------------------------------
+
+  function follow(id, title) {
+    const log = h('pre', { class: 'output', tabindex: '0', 'aria-label': 'Output' });
+    const bar = h('progress', { max: 1, 'aria-label': 'Progress' });
+    const status = h('p', { class: 'hint', role: 'status' }, 'Working…');
+    const cancel = button('Cancel', () => api('POST', '/api/jobs/cancel', { id }).catch(() => {}));
+    let next = 0;
+    let open = true;
+    const box = dialog(title, [status, bar, log], { wide: true, actions: [cancel, button('Close', () => box.close(), { cls: 'primary' })], onClose: () => { open = false; } });
+    const step = async () => {
+      let j;
+      try {
+        j = await api('GET', `/api/jobs?id=${id}&from=${next}`);
+      } catch (e) {
+        status.textContent = e.message;
+        return;
+      }
+      next = j.next;
+      const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+      if (j.lines.length) log.append(`${j.lines.join('\n')}\n`);
+      if (atEnd) log.scrollTop = log.scrollHeight;
+      if (j.progress === null) bar.removeAttribute('value');
+      else bar.value = j.progress;
+      if (j.status === 'running') {
+        status.textContent = 'Working… You can close this; it keeps going. Find it again under Activity.';
+        if (open) setTimeout(step, 700);
+        return;
+      }
+      bar.hidden = true;
+      cancel.hidden = true;
+      status.textContent = { done: 'Finished.', failed: 'This did not work. The reason is at the end of the output.', cancelled: 'Cancelled.' }[j.status];
+      status.className = j.status === 'failed' ? 'bad' : 'hint';
+      stale();
+      app.reload();
+    };
+    step();
+  }
+
+  async function startJob(path, body, title) {
+    try {
+      const { job } = await api('POST', path, body);
+      follow(job, title);
+      return true;
+    } catch (e) {
+      toast(e.message, true);
+      return false;
+    }
+  }
+
+  function activityPage() {
+    const { jobs } = app.state();
+    if (!jobs.length) return h('div', { class: 'empty' }, h('b', {}, 'Nothing has run yet'), h('p', {}, 'Pulling images, storing them and compose actions show up here with their output.'));
+    const word = { running: 'Working', done: 'Finished', failed: 'Failed', cancelled: 'Cancelled' };
+    return table(['Task', 'Where', 'Status', 'Last message', ''], jobs.map((j) => h('tr', {},
+      h('td', {}, h('b', {}, j.title)), h('td', {}, j.place),
+      h('td', { class: j.status === 'failed' ? 'bad' : '' }, h('span', { class: 'status-line' }, j.status === 'running' ? icon('loader', 'spin') : null, word[j.status], j.progress !== null ? ` ${Math.round(j.progress * 100)}%` : '')),
+      h('td', { class: 'command', title: j.last }, j.last),
+      h('td', { class: 'right' }, button('Output', () => follow(j.id, j.title), { cls: 'small' })))));
+  }
+
+  // -- Shared bits -----------------------------------------------------------------------------
+
+  function place() {
+    const list = all();
+    conn();
+    if (list.length < 2) return null;
+    return h('select', { 'aria-label': 'Engine or server', 'data-fk': 'conn', onchange: (ev) => {
+      ui.conn = ev.target.value;
+      pick.results = null;
+      app.redraw();
+    } }, options(list.map((c) => [c.conn, c.ok ? c.name : `${c.name} (not reachable)`]), ui.conn));
+  }
+
+  function body(d, build) {
+    if (d.value) return build(d.value);
+    if (d.error) return h('p', { class: 'warn' }, d.error);
+    return h('p', { class: 'faint' }, 'Loading…');
+  }
+  const users = (list) => (list.length ? h('span', { title: list.join('\n') }, list.slice(0, 2).join(', '), list.length > 2 ? ` and ${list.length - 2} more` : '') : h('span', { class: 'faint' }, 'Not used'));
+  const nothing = () => h('div', { class: 'empty' }, h('b', {}, 'No engine to manage'), h('p', {}, 'Install Podman or Docker on this PC, or add a server in Settings.'));
+
+  // -- Images ----------------------------------------------------------------------------------
+
+  const pull = (image) => startJob('/api/images/pull', { conn: conn(), image }, `Pull ${image}`);
+
+  async function search() {
+    if (!pick.image.trim()) return;
+    Object.assign(pick, { searching: true, results: null });
+    app.redraw();
+    try {
+      pick.results = (await api('GET', `/api/images/search?conn=${conn()}&term=${encodeURIComponent(pick.image)}`)).results;
+    } catch (e) {
+      toast(e.message, true);
+    }
+    pick.searching = false;
+    app.redraw();
+  }
+
+  function imagesPage() {
+    if (!all().length) return nothing();
+    const c = conn();
+    const d = get(`images:${c}`, `/api/images?conn=${c}`);
+    const files = get('archives', '/api/archives');
+    const words = ui.words;
+    const list = (d.value ? d.value.images : []).filter((i) => !words || [...i.tags, ...i.usedBy].join(' ').toLowerCase().includes(words));
+    const filters = { named: ['Named', (i) => i.tags.length > 0], used: ['In use', (i) => i.usedBy.length > 0], unused: ['Not used', (i) => i.tags.length > 0 && !i.usedBy.length], unnamed: ['Unnamed', (i) => !i.tags.length] };
+    const shown = list.filter(filters[pick.filter][1]);
+    const unnamed = list.filter((i) => !i.tags.length && !i.usedBy.length);
+    const unused = list.filter((i) => !i.usedBy.length);
+    return [
+      h('section', {},
+        h('form', { class: 'toolbar wrap', onsubmit: (ev) => {
+          ev.preventDefault();
+          if (pick.image.trim()) pull(pick.image.trim());
+        } }, place(),
+        h('input', { class: 'grow', placeholder: 'Image to pull, such as nginx or postgres:17', 'aria-label': 'Image to pull', value: pick.image, 'data-fk': 'pull', spellcheck: 'false', autocomplete: 'off', oninput: (ev) => { pick.image = ev.target.value; } }),
+        h('button', { class: 'btn primary', type: 'submit' }, 'Pull'), button('Search Docker Hub', search, { busy: pick.searching })),
+        pick.results ? h('div', { class: 'results' }, h('div', { class: 'section-head' }, h('h2', {}, `Found on Docker Hub (${pick.results.length})`), button('Close', () => {
+          pick.results = null;
+          app.redraw();
+        }, { cls: 'small' })),
+        pick.results.length ? table(['Image', 'About', 'Stars', ''], pick.results.map((r) => h('tr', {},
+          h('td', {}, h('b', {}, r.name.replace(/^docker\.io\/(library\/)?/, '')), r.official ? h('span', { class: 'tag' }, 'Official') : null),
+          h('td', { class: 'about' }, r.about), h('td', {}, r.stars.toLocaleString()), h('td', { class: 'right' }, button('Pull', () => pull(r.name), { cls: 'small' })))))
+          : h('p', { class: 'faint' }, 'Nothing found.')) : null),
+      h('section', {},
+        h('div', { class: 'toolbar wrap' },
+          h('div', { class: 'segments', role: 'group', 'aria-label': 'Show' }, Object.entries(filters).map(([id, [text, test]]) => h('button', { type: 'button', 'aria-pressed': String(pick.filter === id), 'data-fk': `img:${id}`, onclick: () => {
+            pick.filter = id;
+            app.redraw();
+          } }, text, h('span', { class: 'count' }, list.filter(test).length)))),
+          h('span', { class: 'spacer' }),
+          unnamed.length ? button(`Remove unnamed (${unnamed.length})`, () => {
+            if (confirm(`Remove ${unnamed.length} images without a name from ${nameOf(c)}?\n\nThey are leftovers from builds and older versions. Images in use are kept.`)) doIt(() => api('POST', '/api/images/prune', { conn: c, all: false }), (r) => `Removed. ${bytes(r.freed)} freed.`);
+          }, { cls: 'small' }) : null,
+          unused.length > unnamed.length ? button('Remove all unused', () => {
+            const names = unused.filter((i) => i.tags.length).map((i) => i.tags[0]);
+            if (confirm(`Remove every image on ${nameOf(c)} that no container uses?\n\n${names.slice(0, 15).join('\n')}${names.length > 15 ? `\nand ${names.length - 15} more` : ''}\n\nImages you built yourself cannot be downloaded again.`)) doIt(() => api('POST', '/api/images/prune', { conn: c, all: true }), (r) => `Removed. ${bytes(r.freed)} freed.`);
+          }, { cls: 'small' }) : null),
+        body(d, () => (shown.length ? table(['Image', 'Size', 'Created', 'Used by', ''], shown.map((i) => {
+          const ref = i.tags[0] || i.id;
+          return h('tr', {},
+            h('td', { class: 'breaks' }, i.tags.length ? i.tags.map((t) => h('div', { class: 'mono' }, t)) : h('span', { class: 'mono faint' }, i.id.replace('sha256:', '').slice(0, 12))),
+            h('td', { class: 'num' }, bytes(i.size)), h('td', {}, ago(i.created)), h('td', {}, users(i.usedBy)),
+            h('td', { class: 'row-actions' },
+              button('Run', () => runDialog(ref), { cls: 'small' }),
+              iconBtn('drive', `Store ${ref} as a file`, () => startJob('/api/images/store', { conn: c, ref }, `Store ${ref}`)),
+              iconBtn('tag', `Give ${ref} another name`, () => {
+                const target = prompt('New name for this image', i.tags[0] || '');
+                if (target && target !== i.tags[0]) doIt(() => api('POST', '/api/images/tag', { conn: c, ref, target }), 'Name added');
+              }),
+              iconBtn('trash', i.usedBy.length ? `Used by ${i.usedBy.join(', ')}` : `Remove ${ref}`, () => {
+                if (confirm(`Remove ${i.tags.join(', ') || ref}?`)) doIt(async () => { for (const t of i.tags.length ? i.tags : [i.id]) await api('POST', '/api/images/remove', { conn: c, ref: t }); }, 'Image removed');
+              }, { disabled: i.usedBy.length > 0 })));
+        })) : h('p', { class: 'faint' }, 'No image here.')))),
+      h('section', {}, h('h2', {}, 'Stored as files'),
+        body(files, (v) => [v.files.length ? table(['File', 'Size', 'Stored', ''], v.files.map((f) => h('tr', {},
+          h('td', { class: 'mono breaks' }, f.name), h('td', { class: 'num' }, bytes(f.size)), h('td', {}, ago(f.storedAt)),
+          h('td', { class: 'row-actions' }, button(`Load into ${nameOf(c)}`, () => startJob('/api/archives/load', { conn: c, name: f.name }, `Load ${f.name}`), { cls: 'small' }),
+            iconBtn('trash', `Delete ${f.name}`, () => {
+              if (confirm(`Delete the file ${f.name}? This cannot be undone.`)) doIt(() => api('POST', '/api/archives/remove', { name: f.name }), 'File deleted');
+            }))))) : null,
+        h('p', { class: 'hint' }, `Files are kept in ${v.dir}. An image stored here can be loaded without internet, also into another engine. You can put .tar files from elsewhere in that folder too.`)])),
+    ];
+  }
+
+  // -- Run a container -------------------------------------------------------------------------
+
+  function runDialog(image = '') {
+    const short = (ref) => ref.split('@')[0].split('/').pop().split(':')[0].replace(/[^a-zA-Z0-9_.-]/g, '');
+    const area = (name, placeholder, rows = 2) => h('textarea', { name, rows, placeholder, class: 'mono', spellcheck: 'false' });
+    const c = conn();
+    const where = h('select', { name: 'conn' }, options(all().map((x) => [x.conn, x.name]), c));
+    const net = h('select', { name: 'networkName' }, options([['', 'Default']], ''));
+    const f = h('form', { class: 'form', id: 'run-form' },
+      h('div', { class: 'two' }, labelled('Image', h('input', { name: 'image', required: true, value: image, placeholder: 'nginx:latest', spellcheck: 'false', autocomplete: 'off' }), 'Pulled first if it is not there yet'), labelled('Name', h('input', { name: 'name', value: image.startsWith('sha256') ? '' : short(image), placeholder: 'Optional', autocomplete: 'off' }))),
+      all().length > 1 ? labelled('Where', where) : null,
+      h('div', { class: 'two' }, labelled('Ports', area('ports', '8080:80'), 'One per line. This side : inside the container'), labelled('Storage', area('volumes', 'my-data:/var/lib/data'), 'Volume or folder : path inside. Without it, data is lost with the container')),
+      labelled('Settings', area('env', 'POSTGRES_PASSWORD=secret', 3), 'Environment variables, one NAME=value per line'),
+      h('div', { class: 'two' }, labelled('Restart', h('select', { name: 'restart' }, options([['unless-stopped', 'Unless I stop it'], ['no', 'Never'], ['on-failure', 'After an error'], ['always', 'Always']], 'unless-stopped'))), labelled('Network', net)),
+      labelled('Command', h('input', { name: 'command', placeholder: 'Leave empty to use the image’s own', spellcheck: 'false', class: 'mono' })),
+      h('label', { class: 'switch' }, h('input', { type: 'checkbox', role: 'switch', name: 'network', checked: !LOCAL.has(c) }), h('span', {}, 'Other machines on the network may reach the ports')));
+    const box = dialog('Run a container', f, { actions: [button('Cancel', () => box.close()), h('button', { class: 'btn primary', type: 'submit', form: 'run-form' }, 'Run')] });
+    const at = (name) => f.elements.namedItem(name);
+
+    // Fills in what the image itself says it needs, without touching anything already typed.
+    async function suggest() {
+      const ref = at('image').value.trim();
+      if (!ref) return;
+      const target = where.value;
+      let info;
+      try {
+        info = await api('GET', `/api/images/details?conn=${target}&ref=${encodeURIComponent(ref)}`);
+      } catch {
+        return; // not pulled yet
+      }
+      if (!at('ports').value) {
+        const lines = [];
+        for (const p of info.ports.filter((x) => x.endsWith('/tcp')).slice(0, 5).map((x) => parseInt(x, 10))) {
+          let host = p < 1024 ? 8000 + p : p;
+          if (LOCAL.has(target)) {
+            const check = await api('GET', `/api/port?port=${host}`).catch(() => null);
+            if (check && check.status !== 'free' && check.next) host = check.next;
+          }
+          lines.push(`${host}:${p}`);
+        }
+        if (!at('ports').value) at('ports').value = lines.join('\n');
+      }
+      if (!at('volumes').value) at('volumes').value = info.volumes.map((v) => `${at('name').value || short(ref)}${v.replace(/[^a-zA-Z0-9]+/g, '-').replace(/-$/, '')}:${v}`).join('\n');
+    }
+    const networks = () => api('GET', `/api/networks?conn=${where.value}`).then(({ networks: list }) => net.replaceChildren(...options([['', 'Default'], ...list.filter((n) => !n.builtIn).map((n) => [n.name, n.name])], ''))).catch(() => {});
+    at('image').addEventListener('change', () => {
+      if (!at('name').value) at('name').value = short(at('image').value);
+      suggest();
+    });
+    where.addEventListener('change', () => {
+      at('network').checked = !LOCAL.has(where.value);
+      networks();
+    });
+    f.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const form = Object.fromEntries(['image', 'name', 'ports', 'volumes', 'env', 'restart', 'networkName', 'command'].map((k) => [k, at(k).value]));
+      if (await startJob('/api/containers/run', { ...form, conn: where.value, network: at('network').checked }, `Run ${form.name || form.image}`)) box.close();
+    });
+    networks();
+    suggest();
+  }
+
+  // -- Volumes and networks --------------------------------------------------------------------
+
+  function addForm(kind, placeholder) {
+    return h('form', { class: 'toolbar wrap', onsubmit: (ev) => {
+      ev.preventDefault();
+      const name = pick[kind].trim();
+      if (name) {
+        doIt(() => api('POST', `/api/${kind}s/create`, { conn: conn(), name }), `Created ${name}`).then((r) => {
+          if (r) pick[kind] = '';
+          app.redraw();
+        });
+      }
+    } }, place(), h('input', { placeholder, 'aria-label': placeholder, value: pick[kind], 'data-fk': `new-${kind}`, autocomplete: 'off', spellcheck: 'false', oninput: (ev) => { pick[kind] = ev.target.value; } }), h('button', { class: 'btn', type: 'submit' }, 'Create'));
+  }
+
+  function volumesPage() {
+    if (!all().length) return nothing();
+    const c = conn();
+    const d = get(`volumes:${c}`, `/api/volumes?conn=${c}`);
+    return [addForm('volume', 'Name of a new volume'), body(d, ({ volumes }) => {
+      const list = volumes.filter((v) => !ui.words || `${v.name} ${v.usedBy.join(' ')}`.toLowerCase().includes(ui.words));
+      return list.length ? table(['Volume', 'Created', 'Used by', ''], list.map((v) => h('tr', {},
+        h('td', { class: 'breaks' }, v.anonymous ? [h('span', { class: 'mono' }, `${v.name.slice(0, 12)}…`), h('small', { class: 'block' }, 'Made automatically for a container')] : h('b', {}, v.name)),
+        h('td', {}, ago(v.created)), h('td', {}, users(v.usedBy)),
+        h('td', { class: 'row-actions' }, iconBtn('trash', v.usedBy.length ? `Used by ${v.usedBy.join(', ')}` : `Delete ${v.name}`, () => {
+          if (confirm(`Delete the volume ${v.name} and all data in it? This cannot be undone.`)) doIt(() => api('POST', '/api/volumes/remove', { conn: c, name: v.name }), 'Volume deleted');
+        }, { disabled: v.usedBy.length > 0 }))))) : h('p', { class: 'faint' }, 'No volumes.');
+    })];
+  }
+
+  function networksPage() {
+    if (!all().length) return nothing();
+    const c = conn();
+    const d = get(`networks:${c}`, `/api/networks?conn=${c}`);
+    return [addForm('network', 'Name of a new network'), body(d, ({ networks }) => table(['Network', 'Kind', 'Addresses', 'Used by', ''],
+      networks.filter((n) => !ui.words || `${n.name} ${n.usedBy.join(' ')}`.toLowerCase().includes(ui.words)).map((n) => h('tr', {},
+        h('td', {}, h('b', {}, n.name)), h('td', {}, n.driver), h('td', { class: 'mono' }, n.subnet || '–'), h('td', {}, users(n.usedBy)),
+        h('td', { class: 'row-actions' }, n.builtIn ? h('small', {}, 'Built in') : iconBtn('trash', n.usedBy.length ? `Used by ${n.usedBy.join(', ')}` : `Delete ${n.name}`, () => {
+          if (confirm(`Delete the network ${n.name}?`)) doIt(() => api('POST', '/api/networks/remove', { conn: c, name: n.name }), 'Network deleted');
+        }, { disabled: n.usedBy.length > 0 }))))))];
+  }
+
+  // -- Compose ---------------------------------------------------------------------------------
+
+  const EXAMPLE = 'services:\n  web:\n    image: nginx:latest\n    ports:\n      - "127.0.0.1:8080:80"\n    restart: unless-stopped\n';
+
+  const act = (s, action) => {
+    const ask = {
+      update: `Pull newer images for ${s.name} and create its containers again?\n\nData in volumes is kept.`,
+      down: `Remove the containers and network of ${s.name}?\n\nVolumes and the compose file are kept, so you can start it again.`,
+    }[action];
+    if (!ask || confirm(ask)) startJob('/api/stacks/act', { name: s.name, conn: s.conn, action }, `${{ up: 'Start', update: 'Update', down: 'Remove' }[action]} ${s.name}`);
+  };
+
+  async function stackDialog(s) {
+    let files = { yaml: EXAMPLE, env: '' };
+    if (s) {
+      try {
+        files = await api('GET', `/api/stacks/file?name=${encodeURIComponent(s.name)}&conn=${s.conn}`);
+      } catch (e) {
+        return toast(e.message, true);
+      }
+    }
+    const readOnly = Boolean(s && !s.own);
+    const f = h('form', { class: 'form', id: 'stack-form' },
+      s ? null : h('div', { class: 'two' }, labelled('Name', h('input', { name: 'name', required: true, pattern: '[a-z0-9][a-z0-9_\\-]*', placeholder: 'my-app', title: 'Small letters, digits, dashes and underscores', autocomplete: 'off' })),
+        labelled('Where', h('select', { name: 'conn' }, options(all().map((x) => [x.conn, x.name]), conn())))),
+      labelled(readOnly ? s.files.join(', ') : 'Compose file', h('textarea', { name: 'yaml', rows: 18, class: 'mono code', spellcheck: 'false', readonly: readOnly }, files.yaml)),
+      readOnly ? h('p', { class: 'hint' }, 'This file belongs to a project on your PC, so it is only shown here. Change it in your editor, then use Start.')
+        : labelled('.env file', h('textarea', { name: 'env', rows: 4, class: 'mono code', spellcheck: 'false', placeholder: files.envHidden ? 'Hidden, because passwords are never shown. Leave empty to keep it.' : 'DB_PASSWORD=secret' }, files.env), 'Optional. Values for ${NAME} in the compose file'));
+    const save = async (start) => {
+      if (!f.reportValidity()) return;
+      const at = (n) => f.elements.namedItem(n).value;
+      const name = s ? s.name : at('name');
+      const target = s ? s.conn : at('conn');
+      try {
+        await api('POST', '/api/stacks/save', { name, conn: target, yaml: at('yaml'), env: files.envHidden && !at('env') ? null : at('env'), isNew: !s });
+      } catch (e) {
+        toast(e.message, true);
+        return;
+      }
+      box.close();
+      stale();
+      app.redraw();
+      if (start) startJob('/api/stacks/act', { name, conn: target, action: 'up' }, `Start ${name}`);
+      else toast('Saved');
+    };
+    f.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      save(false);
+    });
+    const box = dialog(s ? s.name : 'New compose project', f, { wide: true, actions: readOnly ? [button('Copy folder path', () => copy(s.folder, 'Folder path')), button('Close', () => box.close(), { cls: 'primary' })]
+      : [button('Save', () => save(false)), button('Save and start', () => save(true), { cls: 'primary' })] });
+    return undefined;
+  }
+
+  function composePage() {
+    if (!all().length) return nothing();
+    const d = get('stacks', '/api/stacks');
+    return [h('div', { class: 'toolbar' }, button('New project', () => stackDialog(null), { cls: 'primary' })), body(d, ({ stacks }) => {
+      const list = stacks.filter((s) => !ui.words || s.name.includes(ui.words));
+      if (!list.length) return h('div', { class: 'empty' }, h('b', {}, 'No compose projects yet'), h('p', {}, 'Write or paste a compose file, and start all its containers together.'));
+      return table(['Project', 'Where', 'Status', ''], list.map((s) => {
+        const running = app.apps().find((a) => a.conn === s.conn && a.name === s.name);
+        const known = s.files.length > 0;
+        return h('tr', {},
+          h('td', { class: 'breaks' }, running ? h('button', { type: 'button', class: 'name', onclick: () => app.go('apps', running.key) }, s.name) : h('b', {}, s.name), h('small', { class: 'block' }, s.own ? 'Written in Wharfkey' : known ? s.files[0] : 'Its compose file is not on this PC')),
+          h('td', {}, nameOf(s.conn)),
+          h('td', {}, running ? `${running.running} of ${running.total} running` : 'Not started'),
+          h('td', { class: 'row-actions' }, known ? [
+            button('Start', () => act(s, 'up'), { cls: 'small go', name: 'play', title: 'Create and start what is missing' }),
+            button('Update', () => act(s, 'update'), { cls: 'small', title: 'Pull newer images and create the containers again' }),
+            button('Remove', () => act(s, 'down'), { cls: 'small', disabled: !running, title: 'Remove the containers, keep volumes and the file' }),
+            button(s.own ? 'Edit' : 'View', () => stackDialog(s), { cls: 'small' })] : null,
+          s.own ? iconBtn('trash', running ? 'Remove the containers first' : `Delete the file of ${s.name}`, () => {
+            if (confirm(`Delete the compose file of ${s.name}? This cannot be undone.`)) doIt(() => api('POST', '/api/stacks/forget', { name: s.name }), 'Deleted');
+          }, { disabled: Boolean(running) }) : null));
+      }));
+    })];
+  }
+
+  // -- Servers ---------------------------------------------------------------------------------
+
+  function serverDialog() {
+    const kinds = {
+      ssh: ['SSH (recommended)', 'Works if you can sign in to the server with an SSH key. Nothing has to be opened there.'],
+      tls: ['Docker port with certificates', 'For a server whose Docker listens on port 2376 with TLS.'],
+      tcp: ['Open Docker port', 'Not protected: anyone on your network can take over a server with an open Docker port. Only for closed test networks.'],
+    };
+    const hint = h('small', {});
+    const type = h('select', { name: 'type' }, options(Object.entries(kinds).map(([k, [t]]) => [k, t]), 'ssh'));
+    const user = labelled('User', h('input', { name: 'user', placeholder: 'root', autocomplete: 'off', spellcheck: 'false' }));
+    const key = labelled('SSH key file', h('input', { name: 'keyFile', placeholder: 'Leave empty for your usual key', spellcheck: 'false', autocomplete: 'off' }));
+    const cert = labelled('Folder with certificates', h('input', { name: 'certDir', placeholder: 'C:\\certs\\server', spellcheck: 'false', autocomplete: 'off' }), 'Must contain ca.pem, cert.pem and key.pem');
+    const port = h('input', { name: 'port', type: 'number', min: 1, max: 65535 });
+    const result = h('p', { role: 'status', class: 'hint' });
+    const f = h('form', { class: 'form', id: 'server-form' },
+      h('div', { class: 'two' }, labelled('Server name or IP address', h('input', { name: 'host', required: true, placeholder: '192.168.1.20', autocomplete: 'off', spellcheck: 'false' })), labelled('Show it as', h('input', { name: 'name', placeholder: 'Test server', autocomplete: 'off', maxlength: 60 }))),
+      h('label', { class: 'field' }, h('span', {}, 'Connection'), type, hint),
+      h('div', { class: 'two' }, user, labelled('Port', port)), key, cert, result);
+    const draw = () => {
+      const t = type.value;
+      hint.textContent = kinds[t][1];
+      hint.className = t === 'tcp' ? 'warn' : '';
+      user.hidden = t !== 'ssh';
+      key.hidden = t !== 'ssh';
+      cert.hidden = t !== 'tls';
+      port.placeholder = { ssh: '22', tls: '2376', tcp: '2375' }[t];
+    };
+    type.addEventListener('change', draw);
+    draw();
+    const values = () => Object.fromEntries(['type', 'host', 'name', 'user', 'port', 'keyFile', 'certDir'].map((k) => [k, f.elements.namedItem(k).value]));
+    const attempt = async (path, done) => {
+      if (!f.reportValidity()) return;
+      result.className = 'hint';
+      result.textContent = 'Connecting…';
+      try {
+        done(await api('POST', path, values()));
+      } catch (e) {
+        result.className = 'bad';
+        result.textContent = e.message;
+      }
+    };
+    const add = () => attempt('/api/servers', (s) => {
+      box.close();
+      toast(s.ok ? `Added ${s.name}` : `Added ${s.name}, but it does not answer yet: ${s.status.reason}`, !s.ok);
+      app.reload();
+    });
+    f.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      add();
+    });
+    const box = dialog('Add a server', f, { actions: [button('Test connection', () => attempt('/api/servers/test', (v) => { result.textContent = `It works: Docker ${v.version} on ${v.os} ${v.arch}.`; })), button('Add server', add, { cls: 'primary' })] });
+  }
+
+  return {
+    pages: { compose: composePage, images: imagesPage, volumes: volumesPage, networks: networksPage, activity: activityPage },
+    visited: stale, runDialog, serverDialog, doIt,
+  };
+}

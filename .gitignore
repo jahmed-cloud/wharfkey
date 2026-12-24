@@ -1,9 +1,13 @@
-# Saved links and logins (plain text) and which clusters are switched on: local only
+# Your own data, never to be shared: links and logins (plain text), settings, compose projects, stored images
 vault.json*
 settings.json*
+/stacks/
+/images/
 .env
 
 # Runtime files
+*.log
+*.log.err
 portal.pid
-portal.log
-portal.log.err
+node_modules/
+*.tgz
