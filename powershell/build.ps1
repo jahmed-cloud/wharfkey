@@ -21,7 +21,7 @@ if (Test-Path $module) {
 }
 New-Item -ItemType Directory (Join-Path $module 'app') -Force | Out-Null
 foreach ($item in @($package.files) + 'package.json') { Copy-Item (Join-Path $root $item) (Join-Path $module 'app') -Recurse }
-Copy-Item (Join-Path $PSScriptRoot 'Wharfkey.psm1') $module
+Copy-Item (Join-Path $PSScriptRoot 'Wharfkey.psm1'), (Join-Path $root 'LICENSE') $module
 
 New-ModuleManifest -Path (Join-Path $module 'Wharfkey.psd1') -RootModule 'Wharfkey.psm1' -ModuleVersion $package.version `
     -Guid '6d0f3c52-9b1e-4f0a-8a57-2f6f0c7b9e41' -Author $package.author -CompanyName $package.author -Copyright "(c) $($package.author)" `
@@ -29,6 +29,7 @@ New-ModuleManifest -Path (Join-Path $module 'Wharfkey.psd1') -RootModule 'Wharfk
     -PowerShellVersion '5.1' -CompatiblePSEditions Desktop, Core `
     -FunctionsToExport 'Start-Wharfkey', 'Stop-Wharfkey', 'Get-Wharfkey', 'New-WharfkeyShortcut' -CmdletsToExport @() -VariablesToExport @() -AliasesToExport @() `
     -Tags 'Docker', 'Podman', 'Kubernetes', 'Compose', 'Containers', 'Dashboard', 'Windows', 'Linux', 'MacOS' -ProjectUri 'https://github.com/jahmed-cloud/wharfkey' `
+    -LicenseUri 'https://github.com/jahmed-cloud/wharfkey/blob/main/LICENSE' `
     -ReleaseNotes "https://github.com/jahmed-cloud/wharfkey/releases/tag/v$($package.version)"
 
 $info = Test-ModuleManifest (Join-Path $module 'Wharfkey.psd1')

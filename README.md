@@ -138,3 +138,7 @@ node --test
 ```
 
 Plain Node.js and browser JavaScript, without dependencies. The server is in `lib`, the page in `public`.
+
+## Licence
+
+[MIT](LICENSE). You may use, change and share it, as long as the copyright notice stays with it. It comes without any warranty.
