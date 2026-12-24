@@ -1,0 +1,162 @@
+name: Build
+on:
+  push:
+    branches: [main, rust]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: test-${{ matrix.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          restore-keys: test-${{ matrix.os }}-
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable && rustc --version
+      - name: Check
+        run: cargo clippy --locked --all-targets --message-format short -- -D warnings
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+      - name: Test the page
+        run: npm test
+      - name: Compare with version 1
+        shell: bash
+        run: |
+          cargo build --locked
+          npm pack wharfkey@1.0.2 && tar xzf wharfkey-1.0.2.tgz
+          node test/parity/run.mjs "node package/server.js" "target/debug/wharfkey serve"
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, targets: x86_64-pc-windows-msvc }
+          - { os: ubuntu-latest, targets: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-musl }
+          - { os: macos-latest, targets: aarch64-apple-darwin x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: build-${{ matrix.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          restore-keys: build-${{ matrix.os }}-
+      - if: contains(matrix.targets, 'musl')
+        run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.targets }}
+      - name: Build
+        run: |
+          for target in ${{ matrix.targets }}; do
+            cargo build --release --locked --target $target
+            case $target in
+              *windows*) system=win32-x64 ;;
+              x86_64*linux*) system=linux-x64 ;;
+              aarch64*linux*) system=linux-arm64 ;;
+              aarch64*darwin) system=darwin-arm64 ;;
+              x86_64*darwin) system=darwin-x64 ;;
+            esac
+            mkdir -p programs/$system
+            cp target/$target/release/wharfkey$([ "$RUNNER_OS" = Windows ] && echo .exe) programs/$system/
+          done
+          ls -l programs/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programs-${{ matrix.os }}
+          path: programs*/
+          if-no-files-found: error
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: programs-*
+          merge-multiple: true
+          path: downloaded
+      - name: Put the packages together
+        run: |
+          # Artifacts lose the mark that says a file may be run.
+          mv downloaded/programs programs && chmod 755 programs/*/*
+          mkdir release && npm pack --pack-destination release && mv release/wharfkey-*.tgz release/wharfkey.tgz
+          tar tvzf release/wharfkey.tgz
+          pwsh -File powershell/build.ps1
+          cp programs/win32-x64/wharfkey.exe release/wharfkey-windows-x64.exe
+          cp programs/linux-x64/wharfkey release/wharfkey-linux-x64
+          cp programs/linux-arm64/wharfkey release/wharfkey-linux-arm64
+          cp programs/darwin-arm64/wharfkey release/wharfkey-macos-arm64
+          cp programs/darwin-x64/wharfkey release/wharfkey-macos-x64
+          cp Install-Wharfkey.cmd release/
+          cd release && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: module
+          path: dist/
+  try:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: release, path: release }
+      - uses: actions/download-artifact@v4
+        with: { name: module, path: module }
+      - name: npm package, with an update while it runs
+        shell: bash
+        run: |
+          expect() { echo "$1" | grep -q "$2" || { echo "Expected '$2' but got: $1"; exit 1; }; }
+          version=$(node -p "require('./package.json').version")
+          export WHARFKEY_HOME="$RUNNER_TEMP/npm home"
+          npm install -g ./release/wharfkey.tgz
+          expect "$(wharfkey --version)" "$version"
+          expect "$(wharfkey --no-open)" "is running on http://localhost:9000"
+          expect "$(wharfkey --no-open)" "already running"
+          npm install -g ./release/wharfkey.tgz
+          expect "$(wharfkey status)" "Wharfkey $version is running"
+          curl -fs http://localhost:9000/ | grep -q "<title>"
+          expect "$(wharfkey stop)" "stopped"
+          expect "$(wharfkey status)" "not running"
+          if wharfkey --what 2>/dev/null; then echo "A mistake must end with an error"; exit 1; fi
+          npm uninstall -g wharfkey
+      - name: PowerShell module
+        if: matrix.os != 'ubuntu-24.04-arm'
+        shell: pwsh
+        run: ./test/module.ps1 -Module ./module/Wharfkey
+      - name: Windows PowerShell module
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./test/module.ps1 -Module ./module/Wharfkey
+      - name: One-click installer, twice
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./test/installer.ps1 -Files ./release

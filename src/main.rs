@@ -162,8 +162,8 @@ fn keep_output_to_ourselves() {
 
 async fn start(o: &Options, home: &Path) -> Result<()> {
     let url = format!("http://localhost:{}", o.port);
-    let already = running(o.port).await.is_some();
-    if !already {
+    let already = running(o.port).await;
+    if already.is_none() {
         std::fs::create_dir_all(home)?;
         let log = home.join("wharfkey.log");
         let out = std::fs::File::create(&log)?;
@@ -197,7 +197,11 @@ async fn start(o: &Options, home: &Path) -> Result<()> {
             return Err(Error::new(format!("Wharfkey did not start. {last}")));
         }
     }
-    println!("Wharfkey is {} on {url}", if already { "already running" } else { "running" });
+    match already.as_ref().and_then(|info| info["version"].as_str()) {
+        None => println!("Wharfkey is running on {url}"),
+        Some(VERSION) => println!("Wharfkey is already running on {url}"),
+        Some(other) => println!("Wharfkey {other} is already running on {url}. Stop it and start again to use version {VERSION}."),
+    }
     if o.open && !o.sign_in {
         open_page(&url);
     }

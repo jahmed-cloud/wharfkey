@@ -1,56 +1,41 @@
 @echo off
 rem Installs Wharfkey for the current user, puts it on the desktop, and opens it.
-rem Needs no administrator rights, except when Node.js has to be installed first.
+rem Wharfkey is one program file. It needs no administrator rights and nothing else.
 setlocal
 title Install Wharfkey
-if "%WHARFKEY_SOURCE%"=="" set "WHARFKEY_SOURCE=https://github.com/jahmed-cloud/wharfkey/releases/latest/download/wharfkey.tgz"
-set "PATH=%PATH%;%ProgramFiles%\nodejs;%APPDATA%\npm"
+if "%WHARFKEY_SOURCE%"=="" set "WHARFKEY_SOURCE=https://github.com/jahmed-cloud/wharfkey/releases/latest/download"
+set "FOLDER=%LOCALAPPDATA%\Programs\Wharfkey"
+set "NEW=%FOLDER%\wharfkey-new.exe"
+set "EXE=%FOLDER%\wharfkey.exe"
 
 echo.
 echo   Installing Wharfkey
 echo.
+if not exist "%FOLDER%" mkdir "%FOLDER%" || goto failed
+powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; Invoke-WebRequest -UseBasicParsing ($env:WHARFKEY_SOURCE + '/wharfkey-windows-x64.exe') -OutFile $env:NEW" || goto failed
+"%NEW%" --version >nul || goto failed
 
-call :check_node
-if not errorlevel 1 goto install
+rem Stop the version that runs now, and put the new one in its place.
+"%NEW%" stop %* >nul
+move /y "%NEW%" "%EXE%" >nul || goto failed
+"%EXE%" shortcuts %* || goto failed
+if exist "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Wharfkey.lnk" "%EXE%" startup on %*
 
-echo   Wharfkey needs Node.js 20 or newer. Windows will install it now.
-echo.
-where winget >nul 2>nul
-if errorlevel 1 goto no_winget
-winget install --exact --id OpenJS.NodeJS.LTS
-call :check_node
-if errorlevel 1 goto no_node
+rem So that "wharfkey" also works in a terminal.
+powershell -NoProfile -Command "$k = 'HKCU:\Environment'; $p = (Get-Item $k).GetValue('Path', '', 'DoNotExpandEnvironmentNames'); if (($p -split ';') -notcontains $env:FOLDER) { Set-ItemProperty $k Path ($p.TrimEnd(';') + ';' + $env:FOLDER).TrimStart(';') -Type ExpandString; [Environment]::SetEnvironmentVariable('WHARFKEY_SETUP', $null, 'User') }"
 
-:install
-rem Not "if errorlevel 1": npm also ends with negative error codes.
-call npm install --global "%WHARFKEY_SOURCE%" || goto failed
-call npm prefix --global >"%TEMP%\wharfkey-prefix.txt"
-set /p PREFIX=<"%TEMP%\wharfkey-prefix.txt"
-del "%TEMP%\wharfkey-prefix.txt"
-call "%PREFIX%\wharfkey.cmd" shortcuts
-call "%PREFIX%\wharfkey.cmd" stop >nul
-call "%PREFIX%\wharfkey.cmd" %* || goto failed
+"%EXE%" %* || goto failed
+if exist "%APPDATA%\npm\wharfkey.cmd" echo   There is also an npm version on this PC. To remove that one: npm uninstall -g wharfkey
 echo.
 echo   Done. Next time, open Wharfkey from the desktop or the Start menu.
 echo.
 if "%WHARFKEY_SILENT%"=="" timeout /t 8
 exit /b 0
 
-:check_node
-node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 20 ? 0 : 1)" >nul 2>nul
-exit /b %errorlevel%
-
-:no_winget
-echo   Please install Node.js from https://nodejs.org and run this file again.
-goto stop
-:no_node
-echo   Node.js is not ready yet. Close this window and run this file again.
-goto stop
 :failed
 echo.
 echo   Something went wrong. The message above says what.
 echo   Help: https://github.com/jahmed-cloud/wharfkey/issues
-:stop
 echo.
 if "%WHARFKEY_SILENT%"=="" pause
 exit /b 1

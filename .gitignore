@@ -9,7 +9,11 @@ settings.json*
 *.log
 *.log.err
 portal.pid
+
+# Built files
+/target/
+/programs/
 /dist/
+/wharfkey.exe
 node_modules/
 *.tgz
-/target/

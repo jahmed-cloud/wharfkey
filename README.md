@@ -7,46 +7,65 @@ Works with Podman, Docker and Kubernetes on your PC, and with Docker on other se
 
 ## Install
 
+Wharfkey is one small program. It needs nothing else.
+
 ### Windows, one click
 
 1. Download **[Install-Wharfkey.cmd](https://github.com/jahmed-cloud/wharfkey/releases/latest/download/Install-Wharfkey.cmd)**.
 2. Double-click it.
 
-It installs Node.js if you do not have it, installs Wharfkey, puts it on your desktop and in the Start menu, and opens it.
+It downloads Wharfkey, puts it on your desktop and in the Start menu, and opens it. To update, run it again.
 Windows may warn about a downloaded file: choose **More info**, then **Run anyway**. The file is short, so you can read it first.
 
-### Any system, one command
+### Linux and Mac
 
-You need [Node.js](https://nodejs.org) 20 or newer.
+```sh
+curl -fLo wharfkey https://github.com/jahmed-cloud/wharfkey/releases/latest/download/wharfkey-linux-x64
+chmod +x wharfkey
+./wharfkey
+```
+
+Other systems have their own file: `wharfkey-linux-arm64`, `wharfkey-macos-arm64` (Apple chips) and `wharfkey-macos-x64` (Intel).
+To use it from any folder, move it to a folder in your `PATH`, such as `/usr/local/bin`.
+
+### npm
+
+If you have [Node.js](https://nodejs.org) 18 or newer. The package is [wharfkey on npm](https://www.npmjs.com/package/wharfkey).
 
 ```sh
 npm install -g wharfkey
 wharfkey
 ```
 
-To update, run the same command again. Your data is kept. The package is [wharfkey on npm](https://www.npmjs.com/package/wharfkey).
+To update: `wharfkey stop`, then the same two commands.
 
 ### PowerShell
 
-From the [PowerShell Gallery](https://www.powershellgallery.com/packages/Wharfkey), in PowerShell 7. This also needs Node.js 20 or newer.
+From the [PowerShell Gallery](https://www.powershellgallery.com/packages/Wharfkey), in PowerShell 7:
 
 ```powershell
 Install-PSResource Wharfkey
 Start-Wharfkey
 ```
 
-There are also `Stop-Wharfkey`, `Get-Wharfkey` and, on Windows, `New-WharfkeyShortcut`. To update, use `Update-PSResource Wharfkey`, then make the shortcuts again.
-It uses the same data as the npm version, so install one of the two.
+There are also `Stop-Wharfkey`, `Get-Wharfkey` and, on Windows, `New-WharfkeyShortcut`. To update, use `Stop-Wharfkey` and `Update-PSResource Wharfkey`, then make the shortcuts again.
+
+Install it in one of these ways only. They all use the same data.
 
 ### From the source
+
+You need [Rust](https://rustup.rs).
 
 ```sh
 git clone https://github.com/jahmed-cloud/wharfkey.git
 cd wharfkey
-node bin/wharfkey.js
+cargo run --release
 ```
 
-There is nothing to build and there are no other packages to install.
+### Coming from version 1
+
+Version 2 is the same app, rewritten from Node.js to Rust. Your links, logins, settings and password stay as they are.
+It uses much less memory and no longer needs Node.js. Run `wharfkey stop` once before you update.
 
 ## First start
 
@@ -109,7 +128,7 @@ wharfkey --reset-login   turn sign-in off, if you forgot the password
 - Anyone who can use Wharfkey can control your containers. On a shared machine, turn sign-in on.
 - Remote Kubernetes clusters are ignored until you turn one on. Stopping a workload scales it to 0 and remembers the number of copies.
 
-Your data is in the `.wharfkey` folder of your user folder, or next to the app when you run it with `Start-Portal.ps1`:
+Your data is in the `.wharfkey` folder of your user folder, or in the folder you choose with `--home`:
 `vault.json`, `settings.json`, `stacks` (compose files) and `images` (stored images).
 
 ## Remove it
@@ -117,12 +136,16 @@ Your data is in the `.wharfkey` folder of your user folder, or next to the app w
 ```sh
 wharfkey startup off
 wharfkey stop
-npm uninstall -g wharfkey
 ```
 
-With the PowerShell module, use `Stop-Wharfkey` and `Uninstall-PSResource Wharfkey` instead.
+Then remove the program, depending on how you installed it:
 
-Then delete the shortcuts, and the `.wharfkey` folder if you no longer need your links and logins.
+- One click: delete the folder `%LOCALAPPDATA%\Programs\Wharfkey`.
+- Linux and Mac: delete the file.
+- npm: `npm uninstall -g wharfkey`
+- PowerShell: `Uninstall-PSResource Wharfkey`
+
+Last, delete the shortcuts, and the `.wharfkey` folder if you no longer need your links and logins.
 
 ## If something does not work
 
@@ -134,10 +157,11 @@ Then delete the shortcuts, and the `.wharfkey` folder if you no longer need your
 ## Work on it
 
 ```sh
-node --test
+cargo test   # the program, in src
+npm test     # the page, in public
 ```
 
-Plain Node.js and browser JavaScript, without dependencies. The server is in `lib`, the page in `public`.
+GitHub tests every change, builds the programs for all systems, and tries out the packages. The page is plain JavaScript that is built into the program.
 
 ## Licence
 

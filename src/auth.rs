@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_password_set_in_the_node_version_still_works() {
+    async fn a_password_set_in_version_1_still_works() {
         // made with Node: scryptSync('Pässword-1'.normalize('NFKC'), Buffer.from('000102030405060708090a0b0c0d0e0f','hex'), 32, { N: 32768 })
         assert_eq!(hash("Pässword-1", "000102030405060708090a0b0c0d0e0f").await.unwrap(), include_str!("../test/node-hash.txt").trim());
     }

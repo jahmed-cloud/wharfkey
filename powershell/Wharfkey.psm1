@@ -1,20 +1,25 @@
-# PowerShell commands for Wharfkey. The app itself is in the "app" folder next to this file.
+# PowerShell commands for Wharfkey. The app itself is in the "programs" folder next to this file.
 Set-StrictMode -Version Latest
 
-$script:Cli = Join-Path $PSScriptRoot 'app/bin/wharfkey.js'
+function Get-WharfkeyProgram {
+    # Windows PowerShell has no $IsWindows, and only exists on Windows.
+    if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) { return Join-Path $PSScriptRoot 'programs/win32-x64/wharfkey.exe' }
+    $system = '{0}-{1}' -f $(if ($IsMacOS) { 'darwin' } else { 'linux' }), "$([Runtime.InteropServices.RuntimeInformation]::OSArchitecture)".ToLowerInvariant()
+    $program = Join-Path $PSScriptRoot "programs/$system/wharfkey"
+    if (-not (Test-Path -LiteralPath $program)) { throw "There is no ready-made Wharfkey for $system." }
+    # A module arrives without the mark that says a file may be run.
+    if ((Get-Item -LiteralPath $program).UnixMode -notlike '*x*') { chmod a+x $program }
+    $program
+}
 
 function Invoke-WharfkeyCli {
     param([Parameter(Mandatory)] [string[]] $Arguments, [string] $DataPath)
-    $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    $major = if ($node) { [int] (& $node.Source -p 'process.versions.node.split(".")[0]') } else { 0 }
-    if ($major -lt 20) {
-        throw 'Wharfkey needs Node.js 20 or newer. Install it from https://nodejs.org or, on Windows, with: winget install OpenJS.NodeJS.LTS'
-    }
+    $program = Get-WharfkeyProgram
     if ($DataPath) { $Arguments += '--home', $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataPath) }
     # Errors are read as text, so Windows PowerShell does not turn them into red walls of its own.
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $output = & $node.Source $script:Cli @Arguments 2>&1 | ForEach-Object { "$_" } }
+    try { $output = & $program @Arguments 2>&1 | ForEach-Object { "$_" } }
     finally { $ErrorActionPreference = $previous }
     if ($LASTEXITCODE -ne 0) { throw ($output -join [Environment]::NewLine) }
     $output

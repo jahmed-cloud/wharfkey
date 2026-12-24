@@ -1,5 +1,5 @@
 //! Plain-JSON storage: vault.json (your saved links and logins, plain text, test credentials only)
-//! and settings.json (sources, pins, servers, what starts at sign-in). Same files as the Node version.
+//! and settings.json (sources, pins, servers, what starts at sign-in). Same files as in version 1.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -420,7 +420,7 @@ pub mod tests {
     }
 
     #[test]
-    fn files_of_the_node_version_are_read() {
+    fn files_of_version_1_are_read() {
         let t = Temp::new();
         std::fs::write(t.0.join("settings.json"), "\u{feff}{\"kube\":{\"contexts\":{\"kind-dev\":false}},\"passwords\":\"never\",\"setupDone\":true,\"login\":null}").unwrap();
         std::fs::write(t.0.join("vault.json"), r#"{"apps":{"shop":{"username":"u"}},"custom":[{"id":"1","name":"Old","url":"http://x"}]}"#).unwrap();
