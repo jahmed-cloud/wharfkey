@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Container Portal</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="favicon.svg" alt="" width="22" height="22">
+      <h1>Container Portal</h1>
+    </div>
+    <div id="machine" class="machine"></div>
+    <div class="spacer"></div>
+    <input id="search" type="search" placeholder="Filter apps, links, ports, images…" autocomplete="off" spellcheck="false">
+    <button id="add-link" class="btn">+ Add link</button>
+    <button id="open-sources" class="btn ghost">Sources</button>
+    <button id="refresh" class="btn ghost" title="Refresh now">Refresh</button>
+  </header>
+
+  <section id="summary" class="summary"></section>
+  <div id="sources" class="sources"></div>
+  <div id="banner" class="banner" hidden></div>
+
+  <main>
+    <section>
+      <h2>My links</h2>
+      <div id="custom" class="grid links"></div>
+    </section>
+
+    <section>
+      <h2>Containers and clusters</h2>
+      <div id="apps" class="grid"></div>
+    </section>
+
+    <section>
+      <details id="listeners-section" class="listeners">
+        <summary>
+          <span>Other apps listening on this PC</span>
+          <small>ports opened by programs outside Podman, Docker and Kubernetes (scanned when you open this)</small>
+        </summary>
+        <div class="listeners-tools">
+          <label class="check"><input type="checkbox" id="show-services"> Include Windows services</label>
+          <button id="rescan" class="btn small ghost">Rescan</button>
+        </div>
+        <div id="listeners"></div>
+      </details>
+    </section>
+  </main>
+
+  <dialog id="editor">
+    <form method="dialog" id="editor-form">
+      <h3 id="editor-title">Edit</h3>
+      <label id="editor-name-row">Name<input name="name" autocomplete="off" placeholder="e.g. Grafana (test)"></label>
+      <div class="field">
+        <span class="field-label">Icon</span>
+        <div id="icon-grid" class="icon-grid" role="radiogroup" aria-label="Icon"></div>
+      </div>
+      <label>URL<input name="url" placeholder="http://localhost:3000" autocomplete="off" spellcheck="false"></label>
+      <div class="two">
+        <label>ID / Username<input name="username" autocomplete="off" spellcheck="false"></label>
+        <label>Password<input name="password" type="text" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <label>Notes<textarea name="notes" rows="3"></textarea></label>
+      <p class="hint">Saved in vault.json next to the portal, as plain text, on this PC only.</p>
+      <div class="dialog-actions">
+        <button type="button" id="editor-delete" class="btn danger ghost">Delete</button>
+        <span class="spacer"></span>
+        <button type="button" id="editor-cancel" class="btn ghost">Cancel</button>
+        <button type="submit" id="editor-save" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="sources-dialog" class="sources-dialog">
+    <div class="dialog-body">
+      <h3>Sources</h3>
+      <div id="sources-body"></div>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button type="button" id="sources-close" class="btn ghost">Close</button>
+        <button type="button" id="sources-save" class="btn primary">Save</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="logs" class="logs-dialog">
+    <div class="logs-head">
+      <h3 id="logs-title">Logs</h3>
+      <span class="spacer"></span>
+      <button id="logs-refresh" class="btn small ghost">Reload</button>
+      <button id="logs-close" class="btn small">Close</button>
+    </div>
+    <pre id="logs-body"></pre>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

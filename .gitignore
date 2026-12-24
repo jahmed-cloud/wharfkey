@@ -1,0 +1,10 @@
+# Saved links and logins (plain text) and which clusters are switched on: local only
+vault.json
+settings.json
+*.json.tmp
+.env
+
+# Runtime files
+portal.pid
+portal.log
+portal.log.err
