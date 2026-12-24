@@ -99,6 +99,11 @@ fn home_folder(chosen: &Option<PathBuf>) -> Result<PathBuf> {
 
 /// Asks whatever is on that port whether it is Wharfkey, so another program is never stopped by mistake.
 async fn running(port: u16) -> Option<Value> {
+    // Windows needs two seconds to say that nothing listens on a port. Being able to use the port
+    // ourselves says the same at once.
+    if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        return None;
+    }
     let ask = async {
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.ok()?;
         s.write_all(format!("GET /api/session HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Portal: 1\r\nConnection: close\r\n\r\n").as_bytes()).await.ok()?;
