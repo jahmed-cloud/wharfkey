@@ -1,6 +1,6 @@
 {
   "name": "wharfkey",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "One local page for your Podman, Docker and Kubernetes apps: start, stop, open, manage images and compose projects, and find test logins.",
   "keywords": ["docker", "podman", "kubernetes", "compose", "containers", "dashboard", "portal", "localhost"],
   "homepage": "https://github.com/jahmed-cloud/wharfkey#readme",

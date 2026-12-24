@@ -20,7 +20,7 @@ Windows may warn about a downloaded file: choose **More info**, then **Run anywa
 You need [Node.js](https://nodejs.org) 20 or newer.
 
 ```sh
-npm install -g https://github.com/jahmed-cloud/wharfkey/releases/latest/download/wharfkey.tgz
+npm install -g wharfkey
 wharfkey
 ```
 
