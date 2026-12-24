@@ -47,7 +47,8 @@ jobs:
           - { os: windows-latest, targets: x86_64-pc-windows-msvc }
           - { os: ubuntu-latest, targets: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-musl }
-          - { os: macos-latest, targets: aarch64-apple-darwin x86_64-apple-darwin }
+          # Builds for both kinds of Mac. The ones with Apple chips are often all in use.
+          - { os: macos-15-intel, targets: aarch64-apple-darwin x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -122,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
