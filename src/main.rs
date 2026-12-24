@@ -145,6 +145,21 @@ async fn stop(port: u16) -> bool {
     true
 }
 
+/// On Windows a new program also gets the pipes this one was started with. The server would keep them
+/// open, and whoever reads our output (an installer, for example) would wait for it forever.
+#[cfg(windows)]
+fn keep_output_to_ourselves() {
+    use std::os::windows::io::AsRawHandle;
+    extern "system" {
+        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+    }
+    const INHERIT: u32 = 1;
+    for handle in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+        // SAFETY: only clears a flag on handles this process owns; an invalid one is refused with an error.
+        unsafe { SetHandleInformation(handle.cast(), INHERIT, 0) };
+    }
+}
+
 async fn start(o: &Options, home: &Path) -> Result<()> {
     let url = format!("http://localhost:{}", o.port);
     let already = running(o.port).await.is_some();
@@ -159,6 +174,7 @@ async fn start(o: &Options, home: &Path) -> Result<()> {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
+            keep_output_to_ourselves();
             server.creation_flags(0x0800_0000 | 0x0000_0200); // no window, and not ended together with this one
         }
         #[cfg(unix)]

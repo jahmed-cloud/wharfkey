@@ -30,6 +30,15 @@ jobs:
         run: cargo clippy --all-targets --message-format short -- -D warnings
       - name: Test
         run: cargo test --no-fail-fast
+      - name: Start, ask and stop, with the output going through a pipe
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          cargo build
+          target/debug/wharfkey start --port 9333 --no-open --home "$RUNNER_TEMP/try" | cat
+          target/debug/wharfkey status --port 9333 | grep "is running"
+          target/debug/wharfkey stop --port 9333 | grep "stopped"
+          target/debug/wharfkey status --port 9333 | grep "not running"
       - name: Compare with the Node version
         run: cargo build && node test/parity/run.mjs "node server.js" "target/debug/wharfkey serve"
   build:
