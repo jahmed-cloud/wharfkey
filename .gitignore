@@ -9,5 +9,6 @@ settings.json*
 *.log
 *.log.err
 portal.pid
+/dist/
 node_modules/
 *.tgz
