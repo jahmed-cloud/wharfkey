@@ -5,7 +5,7 @@
     Needs the programs that GitHub builds, in the "programs" folder.
 .EXAMPLE
     ./powershell/build.ps1
-    Publish-PSResource -Path ./dist/Wharfkey -ApiKey (Read-Host 'Key' -MaskInput)
+    Publish-PSResource -Path ./dist/Wharfkey -Repository PSGallery -ApiKey (Read-Host 'Key' -MaskInput)
 #>
 [CmdletBinding()]
 param([string] $Destination)
