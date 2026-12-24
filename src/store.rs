@@ -1,5 +1,5 @@
 //! Plain-JSON storage: vault.json (your saved links and logins, plain text, test credentials only)
-//! and settings.json (sources, pins, servers, what starts at sign-in). Same files as in version 1.
+//! and settings.json (sources, pins, servers, what starts at sign-in).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

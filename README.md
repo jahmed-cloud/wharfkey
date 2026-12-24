@@ -15,7 +15,6 @@
   <a href="https://github.com/jahmed-cloud/wharfkey/releases/latest"><img alt="Newest release on GitHub" src="https://img.shields.io/github/v/release/jahmed-cloud/wharfkey?label=GitHub%20release&amp;color=2563eb"></a>
   <a href="https://github.com/jahmed-cloud/wharfkey/blob/main/LICENSE"><img alt="MIT licence" src="https://img.shields.io/github/license/jahmed-cloud/wharfkey?label=license&amp;color=2563eb"></a>
   <br>
-  <a href="https://www.npmjs.com/package/wharfkey"><img alt="Downloads from npm" src="https://img.shields.io/npm/dt/wharfkey?label=npm%20downloads&amp;color=2563eb"></a>
   <a href="https://www.powershellgallery.com/packages/Wharfkey"><img alt="Downloads from the PowerShell Gallery" src="https://img.shields.io/powershellgallery/dt/Wharfkey?label=Gallery%20downloads&amp;color=2563eb"></a>
   <a href="https://github.com/jahmed-cloud/wharfkey/releases"><img alt="Downloads from GitHub" src="https://img.shields.io/github/downloads/jahmed-cloud/wharfkey/total?label=GitHub%20downloads&amp;color=2563eb"></a>
 </p>
@@ -78,11 +77,6 @@ git clone https://github.com/jahmed-cloud/wharfkey.git
 cd wharfkey
 cargo run --release
 ```
-
-### Coming from version 1
-
-Version 2 is the same app, rewritten from Node.js to Rust. Your links, logins, settings and password stay as they are.
-It uses much less memory and no longer needs Node.js. Run `wharfkey stop` once before you update.
 
 ## First start
 

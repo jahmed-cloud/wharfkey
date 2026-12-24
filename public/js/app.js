@@ -714,7 +714,7 @@ function banner() {
   const working = ui.busy.has('machine');
   let text = '';
   let action = null;
-  if (offline) text = `Wharfkey is not running (${offline}). Start it with Start-Portal.ps1. This page reconnects by itself.`;
+  if (offline) text = `Wharfkey is not running (${offline}). Start it again the way you did before, for example with its shortcut. This page reconnects by itself.`;
   else if (p && p.installed && !p.ok) {
     const stuck = p.machine && p.machine.state === 'running';
     text = working ? 'Working on Podman. This can take a minute.' : stuck ? 'Podman says it is running but does not answer. This often happens after sleep.' : `Podman is ${p.machine && p.machine.state !== 'unknown' ? p.machine.state : 'not answering'}, so its apps are missing from the list.`;

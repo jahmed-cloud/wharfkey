@@ -90,11 +90,13 @@ async function transcript(commandLine) {
 
   try {
     for (let i = 0; i < 100; i++) { if (await raw('GET', '/api/session').catch(() => null)) break; await sleep(100); }
-    // The door: who may ask, and what the page is allowed to do
+    // The door: who may ask, and what the page is allowed to do. Each version has its own page, and must send it unchanged.
+    const own = path.join(commandLine.startsWith('node ') ? path.dirname(commandLine.split(' ')[1]) : path.join(here, '..', '..'), 'public');
+    const files = { page: 'index.html', script: 'js/app.js', icon: 'favicon.svg' };
     for (const [name, method, url, headers] of [['page', 'GET', '/', {}], ['script', 'GET', '/js/app.js', {}], ['icon', 'GET', '/favicon.svg', {}], ['missing', 'GET', '/nope.js', {}], ['outside', 'GET', '/../package.json', {}], ['post to page', 'POST', '/', {}], ['other host', 'GET', '/api/session', { Host: 'evil.test' }], ['no header', 'GET', '/api/session', { 'X-Portal': '' }], ['other origin', 'GET', '/api/session', { Origin: 'http://evil.test' }], ['own origin', 'GET', '/api/session', { Origin: `http://localhost:${ctx.port}` }]]) {
       const r = await raw(method, url, undefined, headers);
       const keep = ['content-type', 'cache-control', 'x-content-type-options', 'x-frame-options', 'referrer-policy', 'content-security-policy'];
-      note(`door: ${name}`, r.status, { size: r.json ? r.json : r.text.length, headers: Object.fromEntries(keep.map((k) => [k, r.headers[k]])) });
+      note(`door: ${name}`, r.status, { body: files[name] ? r.text === fs.readFileSync(path.join(own, files[name]), 'utf8') : r.json ? r.json : r.text.length, headers: Object.fromEntries(keep.map((k) => [k, r.headers[k]])) });
     }
     await ask('GET', '/api/nothing');
     await ask('PUT', '/api/pins', '{broken', 'broken JSON');
