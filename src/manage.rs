@@ -318,7 +318,8 @@ impl Manager {
             let name = text(n, "Name");
             let used: Vec<String> = all.iter().filter(|c| c["NetworkSettings"]["Networks"].get(&name).is_some()).map(short_name).collect();
             let subnet = n["IPAM"]["Config"][0]["Subnet"].as_str().unwrap_or_default();
-            let row = json!({ "name": name, "driver": n["Driver"], "subnet": subnet, "builtIn": ["bridge", "host", "none", "podman"].contains(&name.as_str()), "usedBy": used });
+            let built_in = ["bridge", "host", "none", "podman"].contains(&name.as_str());
+            let row = json!({ "name": name, "driver": n["Driver"], "subnet": subnet, "builtIn": built_in, "usedBy": used });
             (name, row)
         }).collect();
         rows.sort_by(|a, b| a.0.cmp(&b.0));
