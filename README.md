@@ -1,9 +1,26 @@
-# Wharfkey
+<p align="center">
+  <img alt="The Wharfkey logo: a blue shipping container" src="https://raw.githubusercontent.com/jahmed-cloud/wharfkey/main/public/favicon.svg" width="120" height="120">
+</p>
 
-One local page for your containers: what is running, where to open it, and how to log in.
-Works with Podman, Docker and Kubernetes on your PC, and with Docker on other servers in your network.
+<h1 align="center">Wharfkey</h1>
 
-![The Apps page, with the details of one app open](docs/apps.png)
+<p align="center">
+  One local page for your containers: what is running, where to open it, and how to log in.<br>
+  Works with Podman, Docker and Kubernetes on your PC, and with Docker on other servers in your network.
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/wharfkey"><img alt="Version on npm" src="https://img.shields.io/npm/v/wharfkey?label=npm&amp;color=2563eb"></a>
+  <a href="https://www.powershellgallery.com/packages/Wharfkey"><img alt="Version on the PowerShell Gallery" src="https://img.shields.io/powershellgallery/v/Wharfkey?label=PowerShell%20Gallery&amp;color=2563eb"></a>
+  <a href="https://github.com/jahmed-cloud/wharfkey/releases/latest"><img alt="Newest release on GitHub" src="https://img.shields.io/github/v/release/jahmed-cloud/wharfkey?label=GitHub%20release&amp;color=2563eb"></a>
+  <a href="https://github.com/jahmed-cloud/wharfkey/blob/main/LICENSE"><img alt="MIT licence" src="https://img.shields.io/github/license/jahmed-cloud/wharfkey?label=license&amp;color=2563eb"></a>
+  <br>
+  <a href="https://www.npmjs.com/package/wharfkey"><img alt="Downloads from npm" src="https://img.shields.io/npm/dt/wharfkey?label=npm%20downloads&amp;color=2563eb"></a>
+  <a href="https://www.powershellgallery.com/packages/Wharfkey"><img alt="Downloads from the PowerShell Gallery" src="https://img.shields.io/powershellgallery/dt/Wharfkey?label=Gallery%20downloads&amp;color=2563eb"></a>
+  <a href="https://github.com/jahmed-cloud/wharfkey/releases"><img alt="Downloads from GitHub" src="https://img.shields.io/github/downloads/jahmed-cloud/wharfkey/total?label=GitHub%20downloads&amp;color=2563eb"></a>
+</p>
+
+![The Apps page, with the details of one app open](https://raw.githubusercontent.com/jahmed-cloud/wharfkey/main/docs/apps.png)
 
 ## Install
 
