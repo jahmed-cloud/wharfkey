@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Starts the Container Portal (http://localhost:9000) in the background and opens it.
+    Starts Wharfkey (http://localhost:9000) in the background and opens it.
 
 .DESCRIPTION
     The portal lists every Podman container, groups them by compose project, shows their ports
@@ -38,8 +38,8 @@ $running = Get-PortalProcess
 
 if ($Stop) {
     # /T also ends kubectl port-forwards the portal started.
-    if ($running) { taskkill.exe /PID $running.Id /T /F | Out-Null; Write-Host 'Container Portal stopped.' }
-    else { Write-Host 'Container Portal is not running.' }
+    if ($running) { taskkill.exe /PID $running.Id /T /F | Out-Null; Write-Host 'Wharfkey stopped.' }
+    else { Write-Host 'Wharfkey is not running.' }
     Remove-Item $pidFile -ErrorAction SilentlyContinue
     return
 }
@@ -55,10 +55,10 @@ if (-not $running) {
         Start-Sleep -Milliseconds 250
         try { Invoke-WebRequest "$url/" -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { }
     }
-    Write-Host "Container Portal running on $url (pid $($p.Id))."
+    Write-Host "Wharfkey running on $url (pid $($p.Id))."
 }
 else {
-    Write-Host "Container Portal already running on $url (pid $($running.Id))."
+    Write-Host "Wharfkey already running on $url (pid $($running.Id))."
 }
 
 if (-not $NoOpen) { Start-Process $url }

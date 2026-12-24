@@ -1,4 +1,4 @@
-// Container Portal: one local page for your Podman, Docker and Kubernetes apps, with their URLs,
+// Wharfkey: one local page for your Podman, Docker and Kubernetes apps, with their URLs,
 // ports and test logins, plus your own saved links. No dependencies: `node server.js` (or
 // Start-Portal.ps1). Listens on 127.0.0.1 only. Saved logins are plain text in vault.json.
 'use strict';
@@ -240,6 +240,6 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
 process.on('exit', () => kube.stopAllForwards());
 
 server.listen(PORT, HOST, () => {
-  console.log(`Container Portal listening on http://localhost:${PORT}`);
+  console.log(`Wharfkey listening on http://localhost:${PORT}`);
   kube.refresh().catch(() => {});
 });
