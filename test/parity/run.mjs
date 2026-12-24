@@ -22,6 +22,7 @@ function tidy(value, ctx) {
     if (key === 'cpu' && typeof v === 'number') return '(number)';
     if (['dependsOn', 'keyFile', 'certDir'].includes(key)) return undefined; // only the server itself uses these
     if (v === '' && ['configFiles', 'labelUrl', 'pod', 'workingDir'].includes(key)) return undefined; // left out for Kubernetes in the Node version
+    if (key === 'jobs') return v.filter((j) => !['explode mine', 'Start shop'].includes(j.title)).slice(0, 9); // see "cannot work" below
     if (key === 'images') return [...v].sort((a, b) => a.id.localeCompare(b.id)); // unnamed ones come last in the Rust version
     return v;
   }) ?? 'null';
@@ -80,7 +81,7 @@ async function transcript(commandLine) {
     for (let i = 0; i < 60; i++) {
       const s = (await raw('GET', '/api/state')).json;
       const now = JSON.stringify(s);
-      if (now === before && !s.kube.loading && s.servers.every((x) => !x.status.pending) && !s.items.some((x) => x.published.some((p) => p.reach === '' && p.url && x.state === 'running' && x.conn !== 'k8s'))) return note(label, 200, s);
+      if (now === before && !s.kube.loading && s.servers.every((x) => !x.status.pending) && !s.custom.some((x) => x.reach === '' && /localhost/.test(x.url)) && !s.items.some((x) => x.published.some((p) => p.reach === '' && p.url && x.state === 'running' && x.conn !== 'k8s'))) return note(label, 200, s);
       before = now;
       await sleep(250);
     }

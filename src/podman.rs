@@ -13,6 +13,7 @@ use crate::util::{clean_err, describe_port, detect_logins, first, list, text, En
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Machine {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
