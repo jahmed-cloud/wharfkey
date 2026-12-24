@@ -30,6 +30,7 @@ const FILES: &[(&str, &str, &[u8])] = page! {
     "wharfkey.ico" => "image/x-icon",
     "js/app.js" => "text/javascript; charset=utf-8",
     "js/gate.js" => "text/javascript; charset=utf-8",
+    "js/icons.js" => "text/javascript; charset=utf-8",
     "js/manage.js" => "text/javascript; charset=utf-8",
     "js/model.js" => "text/javascript; charset=utf-8",
     "js/theme.js" => "text/javascript; charset=utf-8",

@@ -1,7 +1,7 @@
 // Wharfkey page: sidebar, the app list with its details panel, links, logins, ports and settings.
 // Images, compose, volumes and networks are in manage.js; setup and sign-in in gate.js.
 
-import { $, APP_ICONS, api, button, bytes, copy, dialog, h, icon, iconBtn, options, paint, since, table, toast } from './ui.js';
+import { $, APP_ICONS, api, ask, button, bytes, copy, dialog, h, icon, iconBtn, options, paint, since, table, toast } from './ui.js';
 import { createManagePages } from './manage.js';
 import { pass, passwordChoices } from './gate.js';
 import {
@@ -9,16 +9,16 @@ import {
 } from './model.js';
 
 const PAGES = {
-  apps: { title: 'Apps', icon: 'grid' },
+  apps: { title: 'Apps', icon: 'apps' },
   links: { title: 'Links', icon: 'link' },
   logins: { title: 'Logins', icon: 'key' },
   ports: { title: 'Ports', icon: 'ports' },
   compose: { title: 'Compose', icon: 'layers', group: 'Manage' },
   images: { title: 'Images', icon: 'box' },
   volumes: { title: 'Volumes', icon: 'database' },
-  networks: { title: 'Networks', icon: 'share' },
-  activity: { title: 'Activity', icon: 'logs' },
-  settings: { title: 'Settings', icon: 'sliders' },
+  networks: { title: 'Networks', icon: 'network' },
+  activity: { title: 'Activity', icon: 'activity' },
+  settings: { title: 'Settings', icon: 'settings' },
 };
 
 let state = null; // last answer from the server
@@ -100,12 +100,17 @@ function dot(status) {
   return h('span', { class: `dot ${cls}`, 'aria-hidden': 'true' });
 }
 
+function statusChip(app) {
+  const cls = { running: 'on', partial: 'part', starting: 'part', error: 'bad' }[app.status] || '';
+  return h('span', { class: `chip ${cls}` }, statusText(app));
+}
+
 function tile(iconName) {
   return h('span', { class: 'tile' }, icon(iconName));
 }
 
 function pinButton(key, on, name) {
-  return iconBtn('pin', on ? `Unpin ${name}` : `Pin ${name} to the sidebar`, () => save('PUT', '/api/pins', { key, on: !on }), {
+  return iconBtn(on ? 'pinned' : 'pin', on ? `Unpin ${name}` : `Pin ${name} to the sidebar`, () => save('PUT', '/api/pins', { key, on: !on }), {
     class: on ? 'pin on' : 'pin', 'aria-pressed': String(on), 'data-fk': `pin:${key}`,
   });
 }
@@ -115,7 +120,7 @@ function toggle(checked, label, onchange, fk) {
 }
 
 function empty(title, text, action) {
-  return h('div', { class: 'empty' }, h('b', {}, title), h('p', {}, text), action);
+  return h('div', { class: 'empty' }, tile(PAGES[ui.page].icon), h('b', {}, title), h('p', {}, text), action);
 }
 
 function cpuCell(containers) {
@@ -128,7 +133,7 @@ function cpuCell(containers) {
 function appButtons(app) {
   const busy = ui.busy.get(`app:${app.key}`) || (app.containers.some((c) => ui.busy.has(`item:${c.id}`)) ? 'item' : '');
   const buttons = [];
-  if (app.url && app.anyOn) buttons.push(link(app.url, [icon('external'), 'Open'], 'btn small primary'));
+  if (app.url && app.anyOn) buttons.push(link(app.url, [icon('external'), 'Open'], 'btn small open'));
   else if (app.url && app.engine !== 'k8s') {
     buttons.push(h('button', { type: 'button', class: 'btn small', disabled: Boolean(busy), title: `Start ${app.name}, then open ${app.url} once it answers`, 'data-fk': `so:${app.key}`, onclick: () => startAndOpen(app) },
       icon(busy === 'open' ? 'loader' : 'external', busy === 'open' ? 'spin' : ''), 'Start & open'));
@@ -151,7 +156,7 @@ function appRow(app) {
     h('span', { class: 'two-lines' },
       h('button', { type: 'button', class: 'name', 'aria-expanded': String(ui.open === app.key), 'data-fk': `row:${app.key}`, onclick: () => go('apps', ui.open === app.key ? '' : app.key) }, app.name),
       h('small', {}, `${app.place}, ${app.engine === 'k8s' ? `namespace in ${app.context}` : app.containers.length === 1 ? '1 container' : `${app.containers.length} containers`}`))),
-  h('div', { class: 'cell-status' }, dot(app.status), h('span', {}, statusText(app))),
+  h('div', { class: 'cell-status' }, statusChip(app)),
   h('div', { class: 'cell-address' },
     app.url ? h('span', { class: 'two-lines' }, link(app.url, hostOf(app.url), 'link mono'),
       app.reach === 'down' ? h('small', { class: 'warn' }, 'Not answering yet') : more > 0 ? h('small', {}, `and ${more} more`) : null) : none()),
@@ -172,10 +177,10 @@ function appsPage() {
         ui.filter = f;
         redraw();
       },
-    }, label[f], h('span', { class: 'count' }, found.filter(byFilter[f]).length)))),
+    }, ui.filter === f ? icon('check') : null, label[f], h('span', { class: 'count' }, found.filter(byFilter[f]).length)))),
     h('span', { class: 'spacer' }),
-    button('Run a container', () => manager.runDialog(), { cls: 'small' }),
-    on.length ? h('button', { type: 'button', class: 'btn small', disabled: ui.busy.has('all'), onclick: stopAll }, icon(ui.busy.has('all') ? 'loader' : 'stop', ui.busy.has('all') ? 'spin' : ''), 'Stop all') : null);
+    on.length ? h('button', { type: 'button', class: 'btn quiet', disabled: ui.busy.has('all'), onclick: stopAll }, icon(ui.busy.has('all') ? 'loader' : 'stop', ui.busy.has('all') ? 'spin' : ''), 'Stop all') : null,
+    button('Run a container', () => manager.runDialog(), { cls: 'primary', name: 'plus' }));
   if (!apps.length) return [empty('No apps found yet', 'Containers and workloads show up here by themselves a few seconds after you create them.')];
   return [bar, shown.length
     ? h('div', { class: 'app-list' },
@@ -344,8 +349,8 @@ async function inspect(c) {
   }
 }
 
-function removeContainer(app, c) {
-  if (!confirm(`Remove the container ${c.name}${c.state === 'running' ? ', which is running' : ''}?\n\nEverything stored only inside it is lost. Named volumes are kept.`)) return undefined;
+async function removeContainer(app, c) {
+  if (!await ask(`Remove ${c.name}?`, `${c.state === 'running' ? 'This container is running. ' : ''}Everything stored only inside it is lost. Named volumes are kept.`, 'Remove', { danger: true })) return undefined;
   return whileBusy(`item:${c.id}`, 'remove', async () => {
     await api('POST', '/api/containers/remove', { conn: c.conn, id: c.id });
     toast(`Removed ${c.name}`);
@@ -358,7 +363,7 @@ function detailPanel(app) {
   const busy = ui.busy.has(`app:${app.key}`);
   return [
     h('div', { class: 'detail-head' }, tile(app.icon),
-      h('span', { class: 'two-lines' }, h('h2', {}, app.name), h('small', { class: 'status-line' }, dot(app.status), statusText(app))),
+      h('span', { class: 'two-lines' }, h('h2', {}, app.name), h('small', {}, app.place)), statusChip(app),
       iconBtn('x', 'Close details', () => go('apps'), { 'data-fk': 'close' })),
     h('div', { class: 'detail-actions' }, appButtons(app).filter((b) => b.className),
       app.anyOn && app.status !== 'running' ? h('button', { type: 'button', class: 'btn small go', disabled: busy, onclick: () => appAction(app, 'start') }, icon('play'), 'Start the rest') : null,
@@ -576,8 +581,8 @@ function settingsPage() {
         k.contexts.map((c) => h('div', {}, toggle(c.enabled, `${c.name} (${c.local ? 'local' : 'remote'})`, (ev) => kubeContext(c, ev.target.checked), `ctx:${c.name}`), c.error ? h('small', { class: 'bad block' }, c.error) : null)),
         toggle(k.showSystemNamespaces, 'Show system namespaces', (ev) => save('PUT', '/api/settings/kube', { showSystemNamespaces: ev.target.checked }), 'sys-ns')) : null,
       state.servers.map((s) => setting(s.name, s.ok ? 'running' : s.status.pending ? 'starting' : 'error', `${{ ssh: 'SSH', tls: 'Docker with certificates', tcp: 'Open Docker port' }[s.type]} to ${s.user ? `${s.user}@` : ''}${s.host}${s.port ? `:${s.port}` : ''}. ${s.ok ? `${s.status.name} ${s.status.version}, ${s.count} containers.` : s.status.reason}`,
-        button('Disconnect', () => {
-          if (confirm(`Remove ${s.name} from Wharfkey? Nothing on the server changes.`)) save('DELETE', '/api/servers', { conn: s.conn });
+        button('Disconnect', async () => {
+          if (await ask(`Disconnect ${s.name}?`, 'Wharfkey no longer shows it. Nothing on the server changes.', 'Disconnect')) save('DELETE', '/api/servers', { conn: s.conn });
         }, { cls: 'small' }))))),
 
     h('section', {}, h('h2', {}, 'When I sign in to Windows'), h('div', { class: 'panel' },
@@ -599,7 +604,7 @@ function settingsPage() {
 
 function passwordsAndSignIn() {
   const setMode = async (mode) => {
-    if (mode === 'show' && state.signIn && !confirm('Show all passwords straight away? Only do this on a test server or your own test PC.')) return redraw();
+    if (mode === 'show' && state.signIn && !await ask('Show all passwords straight away?', 'Only do this on a test server or your own test PC.', 'Show them')) return redraw();
     return save('PUT', '/api/settings/passwords', { mode });
   };
   const change = () => {
@@ -645,8 +650,8 @@ function setTheme(value) {
   }
 }
 
-function kubeContext(c, on) {
-  if (on && !c.local && !confirm(`${c.name} is a remote cluster. Start and Stop will change real workloads there. Turn it on?`)) return redraw();
+async function kubeContext(c, on) {
+  if (on && !c.local && !await ask(`Turn on ${c.name}?`, 'This is a remote cluster. Start and Stop will change real workloads there.', 'Turn on', { danger: true })) return redraw();
   return save('PUT', '/api/settings/kube', { contexts: { [c.name]: on } });
 }
 
@@ -687,7 +692,7 @@ async function signOut() {
 function sidebar() {
   const counts = { apps: apps.length, links: state.custom.length, logins: allLogins(state, apps).length, activity: state.jobs.filter((j) => j.status === 'running').length };
   paint($('#nav'), JSON.stringify([ui.page, counts]), () => Object.entries(PAGES).map(([id, p]) => [p.group ? h('h2', {}, p.group) : null, h('a', { href: `#/${id}`, 'aria-current': ui.page === id ? 'page' : null, 'data-fk': `nav:${id}` },
-    icon(p.icon), h('span', {}, p.title), counts[id] ? h('span', { class: 'count' }, counts[id]) : null)]));
+    icon(p.icon, '', ui.page === id), h('span', {}, p.title), counts[id] ? h('span', { class: 'count' }, counts[id]) : null)]));
 
   const pins = [
     ...apps.filter((a) => a.pinned).map((a) => ({ name: a.name, icon: a.icon, url: a.anyOn ? a.url : '', key: a.key, status: a.status })),
@@ -746,7 +751,7 @@ function render() {
   sidebar();
   $('#title').textContent = PAGES[ui.page].title;
   $('#subtitle').textContent = subtitle();
-  $('#search').hidden = ui.page === 'settings' || ui.page === 'activity';
+  $('#search-bar').hidden = ui.page === 'settings' || ui.page === 'activity';
   $('#add-link').hidden = ui.page !== 'links';
   document.title = `${PAGES[ui.page].title} · Wharfkey`;
 
@@ -841,8 +846,9 @@ const itemAction = (c, action) => whileBusy(`item:${c.id}`, action, async () => 
   toast(`${DONE[action]} ${c.service}`);
 });
 
-const machine = (action) => {
-  if (action !== 'start' && state.podman.ok && !confirm(`${action === 'stop' ? 'Stop' : 'Restart'} Podman? Every running Podman container stops.`)) return undefined;
+const machine = async (action) => {
+  const word = action === 'stop' ? 'Stop' : 'Restart';
+  if (action !== 'start' && state.podman.ok && !await ask(`${word} Podman?`, 'Every running Podman container stops.', word)) return undefined;
   return whileBusy('machine', action, async () => {
     await api('POST', `/api/machine/${action}`);
     toast(`${DONE[action]} Podman`);
@@ -854,9 +860,9 @@ const forward = (c, f) => whileBusy(`fwd:${f.key}`, 'start', async () => {
   toast(`${f.service}:${f.port} is now on localhost:${r.localPort}`);
 });
 
-function stopAll() {
+async function stopAll() {
   const on = apps.filter((a) => a.anyOn && a.engine !== 'k8s');
-  if (!on.length || !confirm(`Stop ${on.length === 1 ? 'this app' : `these ${on.length} apps`}?\n\n${on.map((a) => a.name).join('\n')}`)) return undefined;
+  if (!on.length || !await ask(`Stop ${on.length === 1 ? on[0].name : `${on.length} apps`}?`, on.length === 1 ? 'You can start it again at any time.' : on.map((a) => a.name).join('\n'), 'Stop')) return undefined;
   return whileBusy('all', 'stop', async () => {
     const problems = [];
     for (const app of on) await api('POST', '/api/action', { ...groupRef(app), scope: 'group', action: 'stop' }).catch((e) => problems.push(`${app.name}: ${e.message}`));
@@ -967,8 +973,8 @@ $('#editor-form').addEventListener('submit', (ev) => {
   finishEditing(() => editing.onSave(body), 'Saved');
 });
 $('#editor-cancel').addEventListener('click', () => $('#editor').close());
-$('#editor-delete').addEventListener('click', () => {
-  if (confirm('Delete this saved entry?')) finishEditing(() => editing.onDelete(), 'Deleted');
+$('#editor-delete').addEventListener('click', async () => {
+  if (await ask('Delete this saved entry?', 'Its address, ID, password and notes are removed from Wharfkey.', 'Delete', { danger: true })) finishEditing(() => editing.onDelete(), 'Deleted');
 });
 $('#generate').addEventListener('click', () => {
   // 64 characters, so every random byte maps to one of them evenly.
@@ -984,18 +990,35 @@ $('#search').addEventListener('input', (ev) => {
   redraw();
 });
 $('#add-link').addEventListener('click', () => editLink(null));
+$('#add-link').prepend(icon('plus'));
+$('#search-bar').prepend(icon('search'));
+
+// On a narrow window the sidebar slides in over the page.
+function menu(open) {
+  document.body.classList.toggle('menu-open', open);
+  $('#scrim').hidden = !open;
+  $('#menu').setAttribute('aria-expanded', String(open));
+  if (open) $('#nav a').focus();
+}
+$('#menu').append(icon('menu'));
+$('#menu').addEventListener('click', () => menu(true));
+$('#scrim').addEventListener('click', () => menu(false));
 document.addEventListener('keydown', (ev) => {
   if (document.querySelector('dialog[open]') || !$('#gate').hidden || ev.ctrlKey || ev.altKey || ev.metaKey) return;
   const typing = ev.target.closest && ev.target.closest('input, textarea, select');
-  if (ev.key === '/' && !typing && !$('#search').hidden) {
+  if (ev.key === '/' && !typing && !$('#search-bar').hidden) {
     ev.preventDefault();
     $('#search').focus();
-  } else if (ev.key === 'Escape' && !typing && ui.open) go('apps');
+  } else if (ev.key === 'Escape' && document.body.classList.contains('menu-open')) menu(false);
+  else if (ev.key === 'Escape' && !typing && ui.open) go('apps');
 });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) load();
 });
-window.addEventListener('hashchange', readHash);
+window.addEventListener('hashchange', () => {
+  menu(false);
+  readHash();
+});
 
 readHash();
 pass(async () => {

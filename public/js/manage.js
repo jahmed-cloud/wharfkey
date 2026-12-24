@@ -1,8 +1,9 @@
 // Compose, Images, Volumes, Networks and Activity pages, with their dialogs.
 
-import { ago, api, button, bytes, copy, dialog, h, icon, iconBtn, labelled, options, table, toast } from './ui.js';
+import { ago, api, ask, askText, button, bytes, copy, dialog, h, icon, iconBtn, labelled, options, table, toast } from './ui.js';
 
 const LOCAL = new Set(['podman', 'docker']);
+const sign = (name) => h('span', { class: 'tile' }, icon(name));
 
 export function connectionsOf(state) {
   return [
@@ -64,7 +65,7 @@ export function createManagePages(app) {
     const log = h('pre', { class: 'output', tabindex: '0', 'aria-label': 'Output' });
     const bar = h('progress', { max: 1, 'aria-label': 'Progress' });
     const status = h('p', { class: 'hint', role: 'status' }, 'Working…');
-    const cancel = button('Cancel', () => api('POST', '/api/jobs/cancel', { id }).catch(() => {}));
+    const cancel = button('Cancel', () => api('POST', '/api/jobs/cancel', { id }).catch(() => {}), { cls: 'quiet' });
     let next = 0;
     let open = true;
     const box = dialog(title, [status, bar, log], { wide: true, actions: [cancel, button('Close', () => box.close(), { cls: 'primary' })], onClose: () => { open = false; } });
@@ -110,7 +111,7 @@ export function createManagePages(app) {
 
   function activityPage() {
     const { jobs } = app.state();
-    if (!jobs.length) return h('div', { class: 'empty' }, h('b', {}, 'Nothing has run yet'), h('p', {}, 'Pulling images, storing them and compose actions show up here with their output.'));
+    if (!jobs.length) return h('div', { class: 'empty' }, sign('activity'), h('b', {}, 'Nothing has run yet'), h('p', {}, 'Pulling images, storing them and compose actions show up here with their output.'));
     const word = { running: 'Working', done: 'Finished', failed: 'Failed', cancelled: 'Cancelled' };
     return table(['Task', 'Where', 'Status', 'Last message', ''], jobs.map((j) => h('tr', {},
       h('td', {}, h('b', {}, j.title)), h('td', {}, j.place),
@@ -138,7 +139,7 @@ export function createManagePages(app) {
     return h('p', { class: 'faint' }, 'Loading…');
   }
   const users = (list) => (list.length ? h('span', { title: list.join('\n') }, list.slice(0, 2).join(', '), list.length > 2 ? ` and ${list.length - 2} more` : '') : h('span', { class: 'faint' }, 'Not used'));
-  const nothing = () => h('div', { class: 'empty' }, h('b', {}, 'No engine to manage'), h('p', {}, 'Install Podman or Docker on this PC, or add a server in Settings.'));
+  const nothing = () => h('div', { class: 'empty' }, sign('server'), h('b', {}, 'No engine to manage'), h('p', {}, 'Install Podman or Docker on this PC, or add a server in Settings.'));
 
   // -- Images ----------------------------------------------------------------------------------
 
@@ -175,7 +176,7 @@ export function createManagePages(app) {
           if (pick.image.trim()) pull(pick.image.trim());
         } }, place(),
         h('input', { class: 'grow', placeholder: 'Image to pull, such as nginx or postgres:17', 'aria-label': 'Image to pull', value: pick.image, 'data-fk': 'pull', spellcheck: 'false', autocomplete: 'off', oninput: (ev) => { pick.image = ev.target.value; } }),
-        h('button', { class: 'btn primary', type: 'submit' }, 'Pull'), button('Search Docker Hub', search, { busy: pick.searching })),
+        h('button', { class: 'btn primary', type: 'submit' }, icon('pull'), 'Pull'), button('Search Docker Hub', search, { busy: pick.searching, cls: 'tonal' })),
         pick.results ? h('div', { class: 'results' }, h('div', { class: 'section-head' }, h('h2', {}, `Found on Docker Hub (${pick.results.length})`), button('Close', () => {
           pick.results = null;
           app.redraw();
@@ -189,14 +190,14 @@ export function createManagePages(app) {
           h('div', { class: 'segments', role: 'group', 'aria-label': 'Show' }, Object.entries(filters).map(([id, [text, test]]) => h('button', { type: 'button', 'aria-pressed': String(pick.filter === id), 'data-fk': `img:${id}`, onclick: () => {
             pick.filter = id;
             app.redraw();
-          } }, text, h('span', { class: 'count' }, list.filter(test).length)))),
+          } }, pick.filter === id ? icon('check') : null, text, h('span', { class: 'count' }, list.filter(test).length)))),
           h('span', { class: 'spacer' }),
-          unnamed.length ? button(`Remove unnamed (${unnamed.length})`, () => {
-            if (confirm(`Remove ${unnamed.length} images without a name from ${nameOf(c)}?\n\nThey are leftovers from builds and older versions. Images in use are kept.`)) doIt(() => api('POST', '/api/images/prune', { conn: c, all: false }), (r) => `Removed. ${bytes(r.freed)} freed.`);
+          unnamed.length ? button(`Remove unnamed (${unnamed.length})`, async () => {
+            if (await ask(`Remove ${unnamed.length} unnamed images?`, `They are leftovers from builds and older versions on ${nameOf(c)}. Images in use are kept.`, 'Remove')) doIt(() => api('POST', '/api/images/prune', { conn: c, all: false }), (r) => `Removed. ${bytes(r.freed)} freed.`);
           }, { cls: 'small' }) : null,
-          unused.length > unnamed.length ? button('Remove all unused', () => {
+          unused.length > unnamed.length ? button('Remove all unused', async () => {
             const names = unused.filter((i) => i.tags.length).map((i) => i.tags[0]);
-            if (confirm(`Remove every image on ${nameOf(c)} that no container uses?\n\n${names.slice(0, 15).join('\n')}${names.length > 15 ? `\nand ${names.length - 15} more` : ''}\n\nImages you built yourself cannot be downloaded again.`)) doIt(() => api('POST', '/api/images/prune', { conn: c, all: true }), (r) => `Removed. ${bytes(r.freed)} freed.`);
+            if (await ask('Remove all unused images?', `No container on ${nameOf(c)} uses these:\n\n${names.slice(0, 15).join('\n')}${names.length > 15 ? `\nand ${names.length - 15} more` : ''}\n\nImages you built yourself cannot be downloaded again.`, 'Remove all', { danger: true })) doIt(() => api('POST', '/api/images/prune', { conn: c, all: true }), (r) => `Removed. ${bytes(r.freed)} freed.`);
           }, { cls: 'small' }) : null),
         body(d, () => (shown.length ? table(['Image', 'Size', 'Created', 'Used by', ''], shown.map((i) => {
           const ref = i.tags[0] || i.id;
@@ -206,20 +207,20 @@ export function createManagePages(app) {
             h('td', { class: 'row-actions' },
               button('Run', () => runDialog(ref), { cls: 'small' }),
               iconBtn('drive', `Store ${ref} as a file`, () => startJob('/api/images/store', { conn: c, ref }, `Store ${ref}`)),
-              iconBtn('tag', `Give ${ref} another name`, () => {
-                const target = prompt('New name for this image', i.tags[0] || '');
+              iconBtn('tag', `Give ${ref} another name`, async () => {
+                const target = await askText('Give this image another name', 'New name', i.tags[0] || '', 'Add name');
                 if (target && target !== i.tags[0]) doIt(() => api('POST', '/api/images/tag', { conn: c, ref, target }), 'Name added');
               }),
-              iconBtn('trash', i.usedBy.length ? `Used by ${i.usedBy.join(', ')}` : `Remove ${ref}`, () => {
-                if (confirm(`Remove ${i.tags.join(', ') || ref}?`)) doIt(async () => { for (const t of i.tags.length ? i.tags : [i.id]) await api('POST', '/api/images/remove', { conn: c, ref: t }); }, 'Image removed');
+              iconBtn('trash', i.usedBy.length ? `Used by ${i.usedBy.join(', ')}` : `Remove ${ref}`, async () => {
+                if (await ask('Remove this image?', i.tags.join('\n') || ref, 'Remove', { danger: true })) doIt(async () => { for (const t of i.tags.length ? i.tags : [i.id]) await api('POST', '/api/images/remove', { conn: c, ref: t }); }, 'Image removed');
               }, { disabled: i.usedBy.length > 0 })));
         })) : h('p', { class: 'faint' }, 'No image here.')))),
       h('section', {}, h('h2', {}, 'Stored as files'),
         body(files, (v) => [v.files.length ? table(['File', 'Size', 'Stored', ''], v.files.map((f) => h('tr', {},
           h('td', { class: 'mono breaks' }, f.name), h('td', { class: 'num' }, bytes(f.size)), h('td', {}, ago(f.storedAt)),
           h('td', { class: 'row-actions' }, button(`Load into ${nameOf(c)}`, () => startJob('/api/archives/load', { conn: c, name: f.name }, `Load ${f.name}`), { cls: 'small' }),
-            iconBtn('trash', `Delete ${f.name}`, () => {
-              if (confirm(`Delete the file ${f.name}? This cannot be undone.`)) doIt(() => api('POST', '/api/archives/remove', { name: f.name }), 'File deleted');
+            iconBtn('trash', `Delete ${f.name}`, async () => {
+              if (await ask('Delete this file?', `${f.name}\n\nThis cannot be undone.`, 'Delete', { danger: true })) doIt(() => api('POST', '/api/archives/remove', { name: f.name }), 'File deleted');
             }))))) : null,
         h('p', { class: 'hint' }, `Files are kept in ${v.dir}. An image stored here can be loaded without internet, also into another engine. You can put .tar files from elsewhere in that folder too.`)])),
     ];
@@ -241,7 +242,7 @@ export function createManagePages(app) {
       h('div', { class: 'two' }, labelled('Restart', h('select', { name: 'restart' }, options([['unless-stopped', 'Unless I stop it'], ['no', 'Never'], ['on-failure', 'After an error'], ['always', 'Always']], 'unless-stopped'))), labelled('Network', net)),
       labelled('Command', h('input', { name: 'command', placeholder: 'Leave empty to use the image’s own', spellcheck: 'false', class: 'mono' })),
       h('label', { class: 'switch' }, h('input', { type: 'checkbox', role: 'switch', name: 'network', checked: !LOCAL.has(c) }), h('span', {}, 'Other machines on the network may reach the ports')));
-    const box = dialog('Run a container', f, { actions: [button('Cancel', () => box.close()), h('button', { class: 'btn primary', type: 'submit', form: 'run-form' }, 'Run')] });
+    const box = dialog('Run a container', f, { actions: [button('Cancel', () => box.close(), { cls: 'quiet' }), h('button', { class: 'btn primary', type: 'submit', form: 'run-form' }, 'Run')] });
     const at = (name) => f.elements.namedItem(name);
 
     // Fills in what the image itself says it needs, without touching anything already typed.
@@ -311,8 +312,8 @@ export function createManagePages(app) {
       return list.length ? table(['Volume', 'Created', 'Used by', ''], list.map((v) => h('tr', {},
         h('td', { class: 'breaks' }, v.anonymous ? [h('span', { class: 'mono' }, `${v.name.slice(0, 12)}…`), h('small', { class: 'block' }, 'Made automatically for a container')] : h('b', {}, v.name)),
         h('td', {}, ago(v.created)), h('td', {}, users(v.usedBy)),
-        h('td', { class: 'row-actions' }, iconBtn('trash', v.usedBy.length ? `Used by ${v.usedBy.join(', ')}` : `Delete ${v.name}`, () => {
-          if (confirm(`Delete the volume ${v.name} and all data in it? This cannot be undone.`)) doIt(() => api('POST', '/api/volumes/remove', { conn: c, name: v.name }), 'Volume deleted');
+        h('td', { class: 'row-actions' }, iconBtn('trash', v.usedBy.length ? `Used by ${v.usedBy.join(', ')}` : `Delete ${v.name}`, async () => {
+          if (await ask('Delete this volume?', `${v.name} and all data in it are deleted. This cannot be undone.`, 'Delete', { danger: true })) doIt(() => api('POST', '/api/volumes/remove', { conn: c, name: v.name }), 'Volume deleted');
         }, { disabled: v.usedBy.length > 0 }))))) : h('p', { class: 'faint' }, 'No volumes.');
     })];
   }
@@ -324,8 +325,8 @@ export function createManagePages(app) {
     return [addForm('network', 'Name of a new network'), body(d, ({ networks }) => table(['Network', 'Kind', 'Addresses', 'Used by', ''],
       networks.filter((n) => !ui.words || `${n.name} ${n.usedBy.join(' ')}`.toLowerCase().includes(ui.words)).map((n) => h('tr', {},
         h('td', {}, h('b', {}, n.name)), h('td', {}, n.driver), h('td', { class: 'mono' }, n.subnet || '–'), h('td', {}, users(n.usedBy)),
-        h('td', { class: 'row-actions' }, n.builtIn ? h('small', {}, 'Built in') : iconBtn('trash', n.usedBy.length ? `Used by ${n.usedBy.join(', ')}` : `Delete ${n.name}`, () => {
-          if (confirm(`Delete the network ${n.name}?`)) doIt(() => api('POST', '/api/networks/remove', { conn: c, name: n.name }), 'Network deleted');
+        h('td', { class: 'row-actions' }, n.builtIn ? h('small', {}, 'Built in') : iconBtn('trash', n.usedBy.length ? `Used by ${n.usedBy.join(', ')}` : `Delete ${n.name}`, async () => {
+          if (await ask(`Delete ${n.name}?`, 'No container uses this network.', 'Delete', { danger: true })) doIt(() => api('POST', '/api/networks/remove', { conn: c, name: n.name }), 'Network deleted');
         }, { disabled: n.usedBy.length > 0 }))))))];
   }
 
@@ -333,12 +334,12 @@ export function createManagePages(app) {
 
   const EXAMPLE = 'services:\n  web:\n    image: nginx:latest\n    ports:\n      - "127.0.0.1:8080:80"\n    restart: unless-stopped\n';
 
-  const act = (s, action) => {
-    const ask = {
-      update: `Pull newer images for ${s.name} and create its containers again?\n\nData in volumes is kept.`,
-      down: `Remove the containers and network of ${s.name}?\n\nVolumes and the compose file are kept, so you can start it again.`,
+  const act = async (s, action) => {
+    const check = {
+      update: [`Update ${s.name}?`, 'Newer images are pulled and its containers are created again. Data in volumes is kept.', 'Update'],
+      down: [`Remove ${s.name}?`, 'Its containers and network are removed. Volumes and the compose file are kept, so you can start it again.', 'Remove'],
     }[action];
-    if (!ask || confirm(ask)) startJob('/api/stacks/act', { name: s.name, conn: s.conn, action }, `${{ up: 'Start', update: 'Update', down: 'Remove' }[action]} ${s.name}`);
+    if (!check || await ask(...check)) startJob('/api/stacks/act', { name: s.name, conn: s.conn, action }, `${{ up: 'Start', update: 'Update', down: 'Remove' }[action]} ${s.name}`);
   };
 
   async function stackDialog(s) {
@@ -386,9 +387,9 @@ export function createManagePages(app) {
   function composePage() {
     if (!all().length) return nothing();
     const d = get('stacks', '/api/stacks');
-    return [h('div', { class: 'toolbar' }, button('New project', () => stackDialog(null), { cls: 'primary' })), body(d, ({ stacks }) => {
+    return [h('div', { class: 'toolbar' }, button('New project', () => stackDialog(null), { cls: 'primary', name: 'plus' })), body(d, ({ stacks }) => {
       const list = stacks.filter((s) => !ui.words || s.name.includes(ui.words));
-      if (!list.length) return h('div', { class: 'empty' }, h('b', {}, 'No compose projects yet'), h('p', {}, 'Write or paste a compose file, and start all its containers together.'));
+      if (!list.length) return h('div', { class: 'empty' }, sign('layers'), h('b', {}, 'No compose projects yet'), h('p', {}, 'Write or paste a compose file, and start all its containers together.'));
       return table(['Project', 'Where', 'Status', ''], list.map((s) => {
         const running = app.apps().find((a) => a.conn === s.conn && a.name === s.name);
         const known = s.files.length > 0;
@@ -401,8 +402,8 @@ export function createManagePages(app) {
             button('Update', () => act(s, 'update'), { cls: 'small', title: 'Pull newer images and create the containers again' }),
             button('Remove', () => act(s, 'down'), { cls: 'small', disabled: !running, title: 'Remove the containers, keep volumes and the file' }),
             button(s.own ? 'Edit' : 'View', () => stackDialog(s), { cls: 'small' })] : null,
-          s.own ? iconBtn('trash', running ? 'Remove the containers first' : `Delete the file of ${s.name}`, () => {
-            if (confirm(`Delete the compose file of ${s.name}? This cannot be undone.`)) doIt(() => api('POST', '/api/stacks/forget', { name: s.name }), 'Deleted');
+          s.own ? iconBtn('trash', running ? 'Remove the containers first' : `Delete the file of ${s.name}`, async () => {
+            if (await ask('Delete this compose file?', `The file of ${s.name} is deleted. This cannot be undone.`, 'Delete', { danger: true })) doIt(() => api('POST', '/api/stacks/forget', { name: s.name }), 'Deleted');
           }, { disabled: Boolean(running) }) : null));
       }));
     })];
