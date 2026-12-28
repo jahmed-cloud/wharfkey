@@ -1,6 +1,6 @@
 # Changes
 
-## Not released yet
+## 2.2.0 (2026-12-28)
 
 ### Security
 
