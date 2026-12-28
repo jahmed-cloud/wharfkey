@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::util::{hex, iso_time, now_ms, random, text, uuid, Error, Result};
+use crate::util::{hex, iso_time, keep_aside, now_ms, private_folder, random, read_own, text, uuid, write_private, Error, Result};
 
 const ICONS: &[&str] = &[
     "globe", "database", "server", "box", "chart", "lock", "key", "mail", "code", "terminal", "git", "cloud", "book", "sliders", "user", "shield", "folder", "link",
@@ -111,25 +111,27 @@ pub struct Store {
     data: Mutex<(Vault, Settings)>,
 }
 
-/// Reads a file, or starts empty. A file that cannot be read is kept next to the new one.
-fn read<T: Default + for<'a> Deserialize<'a>>(file: &Path) -> T {
-    let Ok(bytes) = std::fs::read(file) else { return T::default() }; // first run
+/// Reads a file, or starts empty the first time. One with damaged content is kept next to the new one.
+fn read<T: Default + for<'a> Deserialize<'a>>(file: &Path) -> Result<T> {
+    let Some(bytes) = read_own(file)? else { return Ok(T::default()) }; // first run
+    // Earlier versions let everyone on a Linux machine read these.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
+    }
     let text = String::from_utf8_lossy(&bytes);
-    serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_else(|_| {
-        let mut copy = file.as_os_str().to_owned();
-        copy.push(format!(".unreadable-{}", now_ms()));
-        let _ = std::fs::copy(file, copy);
+    Ok(serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_else(|_| {
+        keep_aside(file);
         T::default()
-    })
+    }))
 }
 
-/// Through a temporary file, so a crash never leaves half a file.
 fn write<T: Serialize>(file: &Path, value: &T) -> Result<()> {
-    let mut temp = file.as_os_str().to_owned();
-    temp.push(".tmp");
-    std::fs::write(&temp, serde_json::to_string_pretty(value)?)?;
-    std::fs::rename(&temp, file)?;
-    Ok(())
+    if let Some(folder) = file.parent() {
+        private_folder(folder)?;
+    }
+    write_private(file, &serde_json::to_vec_pretty(value)?)
 }
 
 fn valid_key(key: &str) -> bool {
@@ -186,16 +188,16 @@ fn is_uuid(id: &str) -> bool {
 }
 
 impl Store {
-    pub fn open(home: &Path) -> Store {
+    pub fn open(home: &Path) -> Result<Store> {
         let (vault_file, settings_file) = (home.join("vault.json"), home.join("settings.json"));
-        let vault: Vault = read(&vault_file);
-        let mut settings: Settings = read(&settings_file);
+        let vault: Vault = read(&vault_file)?;
+        let mut settings: Settings = read(&settings_file)?;
         for list in [&mut settings.pins, &mut settings.autostart.apps] {
             let mut seen = std::collections::HashSet::new();
             list.retain(|k| valid_key(k) && seen.insert(k.clone()));
         }
         settings.servers.retain(|s| s.id.len() == 8 && s.id.chars().all(|c| c.is_ascii_hexdigit()) && !s.host.is_empty());
-        Store { home: home.into(), vault_file, settings_file, data: Mutex::new((vault, settings)) }
+        Ok(Store { home: home.into(), vault_file, settings_file, data: Mutex::new((vault, settings)) })
     }
 
     fn lock(&self) -> MutexGuard<'_, (Vault, Settings)> {
@@ -207,17 +209,22 @@ impl Store {
     pub fn settings(&self) -> Settings {
         self.lock().1.clone()
     }
+    /// Changes a copy, and only uses it once it is saved. So what you see is always what is on the disk.
     fn change_vault<T>(&self, change: impl FnOnce(&mut Vault, &Settings) -> Result<T>) -> Result<T> {
         let mut data = self.lock();
-        let (vault, settings) = &mut *data;
-        let result = change(vault, settings)?;
-        write(&self.vault_file, vault)?;
+        let mut vault = data.0.clone();
+        let result = change(&mut vault, &data.1)?;
+        write(&self.vault_file, &vault)?;
+        data.0 = vault;
         Ok(result)
     }
     pub fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
         let mut data = self.lock();
-        change(&mut data.1);
-        write(&self.settings_file, &data.1)
+        let mut settings = data.1.clone();
+        change(&mut settings);
+        write(&self.settings_file, &settings)?;
+        data.1 = settings;
+        Ok(())
     }
 
     pub fn set_app(&self, body: &Value) -> Result<()> {
@@ -415,19 +422,19 @@ pub mod tests {
     #[test]
     fn links_pins_and_choices_survive_a_restart() {
         let t = Temp::new();
-        let s = Store::open(&t.0);
+        let s = Store::open(&t.0).unwrap();
         let link = s.add_link(&json!({ "name": "Router", "url": "192.168.1.1", "username": "admin", "password": "x", "category": "Home", "icon": "globe" })).unwrap();
         s.set_pin(&format!("link:{}", link.id), true).unwrap();
         s.set_pin("shop", true).unwrap();
         s.set_autostart(&json!({ "podman": true })).unwrap();
         s.set_autostart(&json!({ "key": "shop", "on": true })).unwrap();
-        let again = Store::open(&t.0);
+        let again = Store::open(&t.0).unwrap();
         assert_eq!(again.vault().custom, std::slice::from_ref(&link));
         assert_eq!(link.entry.url, "http://192.168.1.1");
         assert_eq!(again.settings().pins, [format!("link:{}", link.id), "shop".into()]);
         assert!(again.settings().autostart.podman && again.settings().autostart.apps == ["shop"]);
         again.delete_link(&link.id).unwrap();
-        assert_eq!(Store::open(&t.0).settings().pins, ["shop"], "deleting a link removes its pin");
+        assert_eq!(Store::open(&t.0).unwrap().settings().pins, ["shop"], "deleting a link removes its pin");
         assert_eq!(again.update_link(&json!({ "id": link.id, "name": "x" })).unwrap_err().status, 404);
         for key in ["k8s:kind/shop", "srv-1:x", ""] {
             assert!(again.set_autostart(&json!({ "key": key, "on": true })).is_err(), "{key}");
@@ -439,7 +446,7 @@ pub mod tests {
         let t = Temp::new();
         std::fs::write(t.0.join("settings.json"), "\u{feff}{\"kube\":{\"contexts\":{\"kind-dev\":false}},\"passwords\":\"never\",\"setupDone\":true,\"login\":null}").unwrap();
         std::fs::write(t.0.join("vault.json"), r#"{"apps":{"shop":{"username":"u"}},"custom":[{"id":"1","name":"Old","url":"http://x"}]}"#).unwrap();
-        let s = Store::open(&t.0);
+        let s = Store::open(&t.0).unwrap();
         assert!(s.settings().setup_done && s.settings().passwords == Passwords::Never && !s.settings().kube.contexts["kind-dev"]);
         assert_eq!((s.vault().apps["shop"].username.as_str(), s.vault().custom[0].name.as_str()), ("u", "Old"));
     }
@@ -448,19 +455,52 @@ pub mod tests {
     fn a_damaged_vault_is_kept_aside() {
         let t = Temp::new();
         std::fs::write(t.0.join("vault.json"), r#"{"custom":[{"name":"precious""#).unwrap();
-        Store::open(&t.0).add_link(&json!({ "name": "new" })).unwrap();
+        Store::open(&t.0).unwrap().add_link(&json!({ "name": "new" })).unwrap();
         let copy = std::fs::read_dir(&t.0).unwrap().flatten().find(|f| f.file_name().to_string_lossy().contains("unreadable")).unwrap();
         assert!(std::fs::read_to_string(copy.path()).unwrap().contains("precious"));
+    }
+
+    /// A folder where the file should be: it is there, but reading it does not work.
+    #[test]
+    fn a_vault_that_cannot_be_read_is_an_error_and_not_a_fresh_start() {
+        let t = Temp::new();
+        std::fs::create_dir(t.0.join("vault.json")).unwrap();
+        assert!(Store::open(&t.0).err().unwrap().message.contains("could not be read"));
+    }
+
+    #[test]
+    fn what_could_not_be_saved_is_not_shown_as_saved() {
+        let t = Temp::new();
+        let s = Store::open(&t.0).unwrap();
+        s.add_link(&json!({ "name": "kept" })).unwrap();
+        std::fs::create_dir(t.0.join("vault.json.tmp")).unwrap(); // nothing can be written through this
+        std::fs::create_dir(t.0.join("settings.json.tmp")).unwrap();
+        assert!(s.add_link(&json!({ "name": "lost" })).is_err() && s.set_pin("shop", true).is_err());
+        assert_eq!((s.vault().custom.len(), s.settings().pins.len()), (1, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_on_the_machine_can_read_the_vault() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let t = Temp::new();
+        let home = t.0.join("new home");
+        Store::open(&home).unwrap().add_link(&json!({ "name": "x", "password": "p" })).unwrap();
+        assert_eq!((mode(&home), mode(&home.join("vault.json"))), (0o700, 0o600));
+        std::fs::set_permissions(home.join("vault.json"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        Store::open(&home).unwrap();
+        assert_eq!(mode(&home.join("vault.json")), 0o600, "one from an earlier version is closed too");
     }
 
     #[test]
     fn a_backup_loads_elsewhere_twice_without_duplicates() {
         let (a, b) = (Temp::new(), Temp::new());
-        let from = Store::open(&a.0);
+        let from = Store::open(&a.0).unwrap();
         from.add_link(&json!({ "name": "One", "url": "http://localhost:1", "password": "p" })).unwrap();
         from.set_app(&json!({ "key": "shop", "username": "u", "password": "p" })).unwrap();
         let file = from.backup();
-        let to = Store::open(&b.0);
+        let to = Store::open(&b.0).unwrap();
         to.add_link(&json!({ "name": "Mine" })).unwrap();
         assert_eq!(to.restore(&file).unwrap(), json!({ "apps": 1, "links": 1 }));
         to.restore(&file).unwrap();
@@ -476,7 +516,7 @@ pub mod tests {
     #[test]
     fn hidden_passwords_are_not_wiped_by_a_form() {
         let t = Temp::new();
-        let s = Store::open(&t.0);
+        let s = Store::open(&t.0).unwrap();
         let link = s.add_link(&json!({ "name": "x", "password": "p" })).unwrap();
         s.set_passwords(&json!("never")).unwrap();
         s.update_link(&json!({ "id": link.id, "name": "y", "password": "" })).unwrap();

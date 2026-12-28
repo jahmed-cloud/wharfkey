@@ -10,7 +10,6 @@
 //! connection then carries the engine's own bytes; for compose, more lines with the output.
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -40,7 +39,7 @@ use crate::client::tls_provider;
 use crate::compose::{Compose, Stack};
 use crate::connections::Conn;
 use crate::jobs::Task;
-use crate::util::{clean_err, iso_time, now_ms, pause, random, run, text, Error, Result};
+use crate::util::{clean_err, iso_time, keep_aside, now_ms, pause, private_folder, random, read_own, run, text, write_private, Error, Result};
 
 pub const PORT: u16 = 9010;
 const PROTOCOL: &[u8] = b"wharfkey-agent/1";
@@ -111,13 +110,20 @@ impl Identity {
 
     /// This portal's own key, made when the first agent is joined.
     pub fn of_portal(home: &Path) -> Result<Arc<Identity>> {
+        // Two at once must not both make a key: the agents would know the one that is lost.
+        static MAKING: Mutex<()> = Mutex::new(());
+        let _one_at_a_time = MAKING.lock().unwrap_or_else(|e| e.into_inner());
         let file = home.join("portal-key.json");
-        let known = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| decode(v["seed"].as_str()?));
+        let written = read_own(&file)?;
+        let known = written.as_ref().and_then(|b| serde_json::from_slice::<Value>(b).ok()).and_then(|v| decode(v["seed"].as_str()?));
         let seed = match known {
             Some(seed) => seed,
             None => {
+                if written.is_some() {
+                    keep_aside(&file);
+                }
                 let seed = random::<32>();
-                write_private(&file, &json!({ "seed": encode(&seed) }))?;
+                save(&file, &json!({ "seed": encode(&seed) }))?;
                 seed
             }
         };
@@ -125,20 +131,8 @@ impl Identity {
     }
 }
 
-/// Only you may read these files. Written through a temporary file, so a crash never leaves half a file.
-fn write_private(file: &Path, value: &impl Serialize) -> Result<()> {
-    let temp = file.with_extension("tmp");
-    let _ = std::fs::remove_file(&temp);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(&temp)?.write_all(&serde_json::to_vec_pretty(value)?)?;
-    std::fs::rename(&temp, file)?;
-    Ok(())
+fn save(file: &Path, value: &impl Serialize) -> Result<()> {
+    write_private(file, &serde_json::to_vec_pretty(value)?)
 }
 
 /// Accepts one key only, or any key. For "any", the handshake still proves that the other side holds
@@ -498,8 +492,15 @@ fn saved(home: &Path) -> Option<Saved> {
 
 /// Makes the agent's key the first time, and remembers where it listens.
 pub fn prepare(home: &Path, port: Option<u16>, listen: Option<&str>) -> Result<()> {
-    std::fs::create_dir_all(home)?;
-    let mut s = saved(home).filter(|s| decode::<32>(&s.seed).is_some()).unwrap_or_else(|| Saved { seed: encode(&random::<32>()), port: PORT, listen: "0.0.0.0".into(), portals: vec![] });
+    private_folder(home)?;
+    let file = saved_file(home);
+    // One that is there but cannot be read right now is an error: a new key would lock every portal out.
+    let written = read_own(&file)?;
+    let known = written.as_ref().and_then(|b| serde_json::from_slice::<Saved>(b).ok()).filter(|s| decode::<32>(&s.seed).is_some());
+    if written.is_some() && known.is_none() {
+        keep_aside(&file);
+    }
+    let mut s = known.unwrap_or_else(|| Saved { seed: encode(&random::<32>()), port: PORT, listen: "0.0.0.0".into(), portals: vec![] });
     if let Some(port) = port {
         s.port = port;
     }
@@ -507,7 +508,7 @@ pub fn prepare(home: &Path, port: Option<u16>, listen: Option<&str>) -> Result<(
         let address: Ipv4Addr = listen.parse().map_err(|_| Error::bad("--listen needs an address of this machine, such as 192.168.1.20"))?;
         s.listen = address.to_string();
     }
-    write_private(&saved_file(home), &s)
+    save(&file, &s)
 }
 
 /// Connections that have not said who they are yet, counted by address. One address can only have a
@@ -581,8 +582,10 @@ impl Agent {
 
     fn change<T>(&self, change: impl FnOnce(&mut Saved) -> T) -> Result<T> {
         let mut saved = self.saved.lock().unwrap();
-        let result = change(&mut saved);
-        write_private(&saved_file(&self.home), &*saved)?;
+        let mut next = saved.clone();
+        let result = change(&mut next);
+        save(&saved_file(&self.home), &next)?;
+        *saved = next;
         Ok(result)
     }
 
@@ -955,6 +958,16 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(t.0.join("portal-key.json")).unwrap().permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_read_is_not_replaced() {
+        let t = Temp::new();
+        for file in ["portal-key.json", "agent.json"] {
+            std::fs::create_dir(t.0.join(file)).unwrap(); // there, but not readable as a file
+        }
+        assert!(Identity::of_portal(&t.0).err().unwrap().message.contains("could not be read"));
+        assert!(prepare(&t.0, None, None).unwrap_err().message.contains("could not be read"));
     }
 
     /// Answers like Docker, once per connection.

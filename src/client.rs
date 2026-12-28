@@ -20,6 +20,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::sync::OnceCell;
 use tokio_rustls::rustls;
+use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 
 use crate::agent::Link;
 use crate::store::Server;
@@ -261,6 +262,16 @@ impl Client {
         Client { source, target: OnceCell::new(), idle: Mutex::default(), last_words: Arc::default() }
     }
 
+    /// How many questions to ask side by side. Over SSH each one more is another sign-in, which servers
+    /// limit; an agent takes a limited number of new connections too.
+    pub fn at_once(&self) -> usize {
+        match &self.source {
+            Target::Command { .. } => 2,
+            Target::Tcp { .. } | Target::Tls { .. } | Target::Agent(_) => 8,
+            _ => 24,
+        }
+    }
+
     async fn target(&self) -> Result<&Target> {
         let find = || async {
             match &self.source {
@@ -324,7 +335,11 @@ impl Client {
     }
 
     async fn attempt(&self, target: &Target, method: &str, url: &str, body: Sending, json: bool) -> std::result::Result<Response<Reply>, Trouble> {
-        let other = |e: hyper::Error| Trouble::Other(e.to_string());
+        // "connection error" says little. What caused it, such as a refused certificate, is one step further.
+        let other = |e: hyper::Error| Trouble::Other(match std::error::Error::source(&e) {
+            Some(cause) => format!("{e}: {cause}"),
+            None => e.to_string(),
+        });
         let kept = {
             let mut idle = self.idle.lock().unwrap();
             idle.retain(|s| !s.is_closed());
@@ -394,7 +409,9 @@ impl Client {
             None => nothing(),
         };
         let mut reply = self.checked(method, url, sending, body.is_some(), timeout_ms).await?;
-        let bytes = read_all(&mut reply.body, 64 << 20).await?;
+        // An engine can also fall silent halfway.
+        let reading = tokio::time::timeout(Duration::from_millis(timeout_ms), read_all(&mut reply.body, 64 << 20));
+        let bytes = reading.await.map_err(|_| Error::with(502, "The engine stopped in the middle of its answer."))??;
         if matches!(self.target.get(), Some(Target::Command { .. })) && bytes.len() < 64 << 20 {
             let mut idle = self.idle.lock().unwrap();
             if idle.len() < 2 {
@@ -471,12 +488,16 @@ pub fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
 fn tls_config(cert_dir: &str) -> Result<rustls::ClientConfig> {
     let problem = |e: &dyn std::fmt::Display| Error::new(e.to_string());
     let read = |name: &str| std::fs::read(Path::new(cert_dir).join(name)).map_err(|e| Error::new(format!("{name}: {e}")));
+    let certificates = |name: &str| -> Result<Vec<CertificateDer<'static>>> {
+        let found = CertificateDer::pem_slice_iter(&read(name)?).collect::<std::result::Result<Vec<_>, _>>().map_err(|e| Error::new(format!("{name}: {e}")))?;
+        if found.is_empty() { Err(Error::new(format!("{name} has no certificate in it"))) } else { Ok(found) }
+    };
     let mut roots = rustls::RootCertStore::empty();
     if cert_dir.is_empty() {
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     } else {
-        for cert in rustls_pemfile::certs(&mut read("ca.pem")?.as_slice()) {
-            roots.add(cert?).map_err(|e| problem(&e))?;
+        for cert in certificates("ca.pem")? {
+            roots.add(cert).map_err(|e| problem(&e))?;
         }
     }
     let config = rustls::ClientConfig::builder_with_provider(tls_provider())
@@ -486,9 +507,8 @@ fn tls_config(cert_dir: &str) -> Result<rustls::ClientConfig> {
     if cert_dir.is_empty() {
         return Ok(config.with_no_client_auth());
     }
-    let certs = rustls_pemfile::certs(&mut read("cert.pem")?.as_slice()).collect::<std::io::Result<Vec<_>>>()?;
-    let key = rustls_pemfile::private_key(&mut read("key.pem")?.as_slice())?.ok_or_else(|| Error::new("key.pem has no private key in it"))?;
-    config.with_client_auth_cert(certs, key).map_err(|e| problem(&e))
+    let key = PrivateKeyDer::from_pem_slice(&read("key.pem")?).map_err(|_| Error::new("key.pem has no private key in it"))?;
+    config.with_client_auth_cert(certificates("cert.pem")?, key).map_err(|e| problem(&e))
 }
 
 #[cfg(test)]
@@ -506,6 +526,16 @@ mod tests {
     }
 
     #[test]
+    fn certificates_that_cannot_be_used_are_named() {
+        let t = crate::store::tests::Temp::new();
+        let folder = t.0.to_string_lossy().into_owned();
+        assert!(tls_config(&folder).unwrap_err().message.starts_with("ca.pem: "));
+        std::fs::write(t.0.join("ca.pem"), "hello").unwrap();
+        assert_eq!(tls_config(&folder).unwrap_err().message, "ca.pem has no certificate in it");
+        assert!(tls_config("").is_ok(), "the usual ones, without a folder");
+    }
+
+    #[test]
     fn problems_are_explained() {
         let ssh = Target::Command { cmd: "ssh".into(), args: vec![] };
         let say = |m: &str| friendly(Trouble::Other(m.into()), &ssh);
@@ -513,6 +543,21 @@ mod tests {
         assert!(say("me@box: Permission denied (publickey).").contains("refused the SSH key"));
         assert!(say("permission denied while trying to connect to the Docker daemon socket").contains("docker group"));
         assert_eq!(say("something new"), "something new");
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_falls_silent_halfway_does_not_hold_us_for_ever() {
+        use tokio::io::AsyncWriteExt;
+        let engine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = engine.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = engine.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 1024]).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{").await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let e = Client::new(Target::Tcp { host: "127.0.0.1".into(), port }).json("GET", "/version", None, 1000).await.unwrap_err();
+        assert!(e.message.contains("in the middle"), "{}", e.message);
     }
 
     #[tokio::test]

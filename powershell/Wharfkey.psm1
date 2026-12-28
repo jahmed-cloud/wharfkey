@@ -117,7 +117,7 @@ function Start-WharfkeyAgent {
     .SYNOPSIS
         Lets the Wharfkey on another machine manage the containers of this one. Shows a join code.
     .DESCRIPTION
-        Paste the code in that Wharfkey: Settings, Add a server. It works once, within 15 minutes.
+        Paste the code in that Wharfkey: Machines, Add a machine, Other ways. It works once, within 15 minutes.
         Whoever joins can control all containers here.
     .PARAMETER Port
         TCP port the agent listens on. Default 9010.

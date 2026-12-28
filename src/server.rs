@@ -1,17 +1,19 @@
-//! The web server: the page itself, and the API behind it. Listens on 127.0.0.1 only.
+//! The web server: the page itself, and the API behind it. Only this PC can reach it.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper::{Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{json, Value};
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::api::{Api, Request};
 use crate::util::{dec, iso_time, now_ms, Error, Result};
@@ -42,6 +44,7 @@ const HEADERS: &[(&str, &str)] = &[
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
     ("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),
 ];
 
@@ -76,7 +79,10 @@ async fn read_body(body: Incoming, limit: usize) -> Result<Value> {
     serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object).ok_or_else(wrong)
 }
 
-async fn respond(api: Arc<Api>, port: u16, request: hyper::Request<Incoming>) -> Answer {
+async fn respond(api: Arc<Api>, port: u16, barred: bool, request: hyper::Request<Incoming>) -> Answer {
+    if barred {
+        return json_answer(403, &json!({ "error": "Programs in containers and virtual machines may not use Wharfkey" }));
+    }
     let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
     // Only answer to our own address, and only to our own page: blocks other websites and DNS rebinding.
     let ours = |host: &str| host == format!("localhost:{port}") || host == format!("127.0.0.1:{port}");
@@ -101,6 +107,7 @@ async fn respond(api: Arc<Api>, port: u16, request: hyper::Request<Incoming>) ->
 
     let cookie = format!("wharfkey_{port}=");
     let token = header("cookie").split(';').find_map(|c| c.trim().strip_prefix(&cookie).map(String::from)).unwrap_or_default();
+    let key = header("x-wharfkey-key");
     let query: HashMap<String, String> = request.uri().query().unwrap_or_default().split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (dec(k), dec(v))).collect();
     let route = format!("{} {path}", request.method());
     let limit = match route.as_str() {
@@ -111,13 +118,29 @@ async fn respond(api: Arc<Api>, port: u16, request: hyper::Request<Incoming>) ->
     let (result, session) = match read_body(request.into_body(), limit).await {
         Err(e) => (Err(e), None),
         Ok(body) => {
-            let mut r = Request { query, body, token, session: None };
-            let result = api.handle(&route, &mut r).await;
-            (result, r.session)
+            let mut r = Request { query, body, token, key, session: None };
+            let asks_only = route.starts_with("GET ");
+            let route = route.clone();
+            let work = async move {
+                let result = api.handle(&route, &mut r).await;
+                (result, r.session)
+            };
+            if asks_only {
+                work.await
+            } else {
+                // Closing the page drops this answer. What was started must still be finished: half a
+                // project stopped, or Podman stopped and not started again, is worse than either.
+                tokio::spawn(work).await.unwrap_or_else(|e| (Err(Error::new(format!("Something went wrong inside Wharfkey: {e}"))), None))
+            }
         }
     };
     let mut response = match result {
-        Ok(Some(value)) => json_answer(200, &value),
+        Ok(Some(mut value)) => {
+            if let Some(s) = session.as_ref().filter(|s| !s.key.is_empty()) {
+                value["key"] = json!(s.key);
+            }
+            json_answer(200, &value)
+        }
         Ok(None) => json_answer(404, &json!({ "error": "not found" })),
         Err(e) => {
             if e.status == 500 {
@@ -126,39 +149,57 @@ async fn respond(api: Arc<Api>, port: u16, request: hyper::Request<Incoming>) ->
             json_answer(e.status, &json!({ "error": e.message }))
         }
     };
-    if let Some(token) = session {
-        let ends = if token.is_empty() { "; Max-Age=0" } else { "" };
-        if let Ok(value) = format!("{cookie}{token}; Path=/; HttpOnly; SameSite=Strict{ends}").parse() {
+    if let Some(s) = session {
+        let ends = if s.token.is_empty() { "; Max-Age=0" } else { "" };
+        if let Ok(value) = format!("{cookie}{}; Path=/; HttpOnly; SameSite=Strict{ends}", s.token).parse() {
             response.headers_mut().insert("Set-Cookie", value);
         }
     }
     response
 }
 
+async fn connection(api: Arc<Api>, port: u16, stream: TcpStream) {
+    let (Ok(peer), Ok(own)) = (stream.peer_addr(), stream.local_addr()) else { return };
+    let barred = crate::peer::from_container(peer, own).await;
+    if barred {
+        eprintln!("{} Refused a connection that comes out of a container or virtual machine", iso_time(now_ms()));
+    }
+    let service = service_fn(move |request| {
+        let api = api.clone();
+        async move { Ok::<_, Infallible>(respond(api, port, barred, request).await) }
+    });
+    // One that connects and then says nothing does not stay for ever.
+    let _ = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(75)).serve_connection(TokioIo::new(stream), service).await;
+}
+
+async fn accept(api: Arc<Api>, port: u16, listener: Option<TcpListener>) {
+    let Some(listener) = listener else { return std::future::pending().await };
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => drop(tokio::spawn(connection(api.clone(), port, stream))),
+            Err(_) => crate::util::pause(100).await, // out of handles, for example: trying at once again would only keep the PC busy
+        }
+    }
+}
+
 pub async fn serve(home: &Path, port: u16) -> Result<()> {
-    std::fs::create_dir_all(home)?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| match e.kind() {
+    crate::util::private_folder(home)?;
+    let api = Arc::new(Api::new(home, port)?);
+    let listener = TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| match e.kind() {
         std::io::ErrorKind::AddrInUse => Error::new(format!("Port {port} is already in use.")),
         _ => Error::from(e),
     })?;
+    // Browsers try this one first for "localhost". Without it they lose time on every new connection,
+    // and another program could take it and pose as this page.
+    let second = TcpListener::bind(("::1", port)).await;
+    if let Err(e) = &second {
+        eprintln!("{} Not listening on [::1]:{port}: {e}", iso_time(now_ms()));
+    }
     println!("Wharfkey is on http://localhost:{port}");
-    let api = Arc::new(Api::new(home, port));
     api.started();
-    let accept = async {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else { continue };
-            let api = api.clone();
-            tokio::spawn(async move {
-                let service = service_fn(move |request| {
-                    let api = api.clone();
-                    async move { Ok::<_, Infallible>(respond(api, port, request).await) }
-                });
-                let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service).await;
-            });
-        }
-    };
     tokio::select! {
-        () = accept => {}
+        () = accept(api.clone(), port, Some(listener)) => {}
+        () = accept(api.clone(), port, second.ok()) => {}
         () = asked_to_stop() => {}
     }
     api.stop();

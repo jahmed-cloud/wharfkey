@@ -2,13 +2,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use regex_lite::Regex;
 use serde_json::{json, Value};
 
 use crate::archives::Archives;
-use crate::auth::Auth;
+use crate::auth::{Auth, Session};
 use crate::autostart::SignIn;
 use crate::compose::{Compose, Stack};
 use crate::connections::{Conn, Connections, Kind};
@@ -26,9 +27,11 @@ use crate::util::{flag_port_clashes, now_ms, pause, program, text, undone, Error
 pub struct Request {
     pub query: HashMap<String, String>,
     pub body: Value,
+    /// The two halves of the session, see auth.rs.
     pub token: String,
-    /// Some("") ends the session.
-    pub session: Option<String>,
+    pub key: String,
+    /// A new session, or an empty one to end it.
+    pub session: Option<Session>,
 }
 
 impl Request {
@@ -62,7 +65,8 @@ pub struct Api {
 
 /// "postgresql://user:password@host" without the password.
 fn without_password(connection: &str) -> String {
-    Regex::new(r"://([^:@/]*):[^@]*@").unwrap().replace(connection, "://$1@").into_owned()
+    static LOGIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"://([^:@/]*):[^@]*@").unwrap());
+    LOGIN.replace(connection, "://$1@").into_owned()
 }
 
 fn names_a_secret(setting: &str) -> bool {
@@ -87,10 +91,10 @@ fn done(_: ()) -> Value {
 }
 
 impl Api {
-    pub fn new(home: &Path, port: u16) -> Api {
-        let store = Arc::new(Store::open(home));
+    pub fn new(home: &Path, port: u16) -> Result<Api> {
+        let store = Arc::new(Store::open(home)?);
         let connections = Arc::new(Connections::new(store.clone()));
-        Api {
+        Ok(Api {
             home: home.into(),
             port,
             auth: Auth::new(store.clone()),
@@ -108,7 +112,7 @@ impl Api {
             signin: SignIn::default(),
             shortcuts: Shortcuts::new(home, port),
             store,
-        }
+        })
     }
 
     pub fn started(self: &Arc<Self>) {
@@ -229,8 +233,12 @@ impl Api {
         if let Some(recent) = self.stats.recent(now_ms()) {
             return json!(recent);
         }
-        let servers = self.connections.servers();
-        let from_servers = futures_util::future::join_all(servers.iter().map(|c| async { (c.conn.clone(), c.docker.stats().await, now_ms()) }));
+        // One that is switched off, or slow, must not hold up the numbers of all others.
+        let servers: Vec<_> = self.connections.servers().into_iter().filter(|c| c.answers()).collect();
+        let from_servers = futures_util::future::join_all(servers.iter().map(|c| async {
+            let samples = tokio::time::timeout(Duration::from_secs(8), c.docker.stats()).await.unwrap_or_default();
+            (c.conn.clone(), samples, now_ms())
+        }));
         let ((p, p_at), (d, d_at), mut rows) = tokio::join!(
             async { (self.podman.stats().await, now_ms()) },
             async { (self.connections.docker.docker.stats().await, now_ms()) },
@@ -297,7 +305,17 @@ impl Api {
         let waits: &[u64] = if action == "stop" { &[0, 400, 800, 1500] } else { &[1000, 1000, 1500] };
         for wait in waits {
             pause(*wait).await;
-            let mut items = if conn == "podman" { self.podman.list().await.items } else { self.connections.get(conn)?.docker.list().await.items };
+            let (ok, why, mut items) = if conn == "podman" {
+                let l = self.podman.list().await;
+                (l.ok, l.error, l.items)
+            } else {
+                let l = self.connections.get(conn)?.docker.list().await;
+                (l.ok, l.status.reason, l.items)
+            };
+            if !ok {
+                wrong = vec![format!("The engine stopped answering, so it is not known whether this worked. {}", why.trim_end_matches('.'))];
+                continue;
+            }
             items.retain(|i| if group.is_empty() { i.id == one || i.name == one } else { i.group == group });
             wrong = undone(&items, action);
             if wrong.is_empty() {
@@ -309,10 +327,11 @@ impl Api {
 
     async fn logs(&self, r: &Request) -> Result<String> {
         let tail = r.q("tail").parse::<u32>().ok().filter(|t| *t > 0).unwrap_or(300).clamp(10, 5000);
+        let times = r.q("times") == "1";
         match r.q("conn") {
-            "k8s" => self.kube.logs(&reference(|k| r.q(k).to_string()), tail).await,
-            "podman" => Ok(self.podman.logs(podman_name(r.q("name"))?, tail).await),
-            conn => self.connections.get(conn)?.docker.logs(container(r.q("id"))?, tail).await,
+            "k8s" => self.kube.logs(&reference(|k| r.q(k).to_string()), tail, times).await,
+            "podman" => Ok(self.podman.logs(podman_name(r.q("name"))?, tail, times).await),
+            conn => self.connections.get(conn)?.docker.logs(container(r.q("id"))?, tail, times).await,
         }
     }
 
@@ -343,7 +362,7 @@ impl Api {
             "GET /api/session" => {
                 return Ok(Some(json!({
                     "app": "wharfkey", "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"),
-                    "signIn": self.auth.required(), "signedIn": self.auth.allows(&r.token), "setupDone": self.store.settings().setup_done,
+                    "signIn": self.auth.required(), "signedIn": self.auth.allows(&r.token, &r.key), "setupDone": self.store.settings().setup_done,
                 })));
             }
             "POST /api/session" => {
@@ -352,7 +371,7 @@ impl Api {
             }
             _ => {}
         }
-        if !self.auth.allows(&r.token) {
+        if !self.auth.allows(&r.token, &r.key) {
             return Err(Error::with(401, "Please sign in"));
         }
         let passwords = self.store.settings().passwords;
@@ -362,7 +381,7 @@ impl Api {
         Ok(Some(match route {
             "DELETE /api/session" => {
                 self.auth.sign_out(&r.token);
-                r.session = Some(String::new());
+                r.session = Some(Session::default());
                 done(())
             }
             "POST /api/setup" => {
@@ -472,6 +491,13 @@ impl Api {
             }
             "POST /api/archives/remove" => done(std::fs::remove_file(self.archives.find(r.b("name"))?)?),
 
+            "GET /api/disk" => q_conn(r)?.manage.disk().await?,
+            "POST /api/disk/clean" => {
+                let c = conn(r)?;
+                let m = c.clone();
+                self.job("Clean up the build cache".into(), &c, "disk", |task| async move { m.manage.prune_cache(&task).await })
+            }
+
             "GET /api/volumes" => q_conn(r)?.manage.volumes().await?,
             "POST /api/volumes/create" => done(conn(r)?.manage.create_volume(r.b("name")).await?),
             "POST /api/volumes/remove" => done(conn(r)?.manage.remove_volume(r.b("name")).await?),
@@ -542,7 +568,8 @@ impl Api {
 }
 
 fn podman_name(name: &str) -> Result<&str> {
-    if Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}$").unwrap().is_match(name) { Ok(name) } else { Err(Error::bad("unknown container")) }
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}$").unwrap());
+    if NAME.is_match(name) { Ok(name) } else { Err(Error::bad("unknown container")) }
 }
 
 #[cfg(test)]

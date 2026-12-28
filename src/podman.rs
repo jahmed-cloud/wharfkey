@@ -125,7 +125,12 @@ impl Podman {
             call.extend(["-t", "10"]);
         }
         call.push(name);
-        self.done(&call, action, 180_000).await
+        let result = self.done(&call, action, 180_000).await;
+        if result.as_ref().is_err_and(|e| e.message.contains("paused")) {
+            self.done(&["unpause", name], "unpause", 30_000).await?;
+            return if action == "start" { Ok(()) } else { self.done(&call, action, 180_000).await };
+        }
+        result
     }
 
     /// A compose project lives in one pod: let podman start it in dependency order. Stopping goes by
@@ -190,8 +195,14 @@ impl Podman {
         if r.code == 0 { Ok(()) } else { Err(Error::new(first(clean_err(&r.err), &format!("podman {action} failed")))) }
     }
 
-    pub async fn logs(&self, name: &str, tail: u32) -> String {
-        let r = self.podman(&["logs", "--tail", &tail.to_string(), name], 30_000).await;
+    pub async fn logs(&self, name: &str, tail: u32, times: bool) -> String {
+        let tail = tail.to_string();
+        let mut call = vec!["logs", "--tail", &tail];
+        if times {
+            call.push("--timestamps");
+        }
+        call.push(name);
+        let r = self.podman(&call, 30_000).await;
         first(r.both, &clean_err(&r.err))
     }
 
@@ -201,6 +212,13 @@ impl Podman {
         let sample = |s: &Value| Sample { id: text(s, "id"), cpu: duration_seconds(&text(s, "cpu_time")), memory: size_bytes(text(s, "mem_usage").split('/').next().unwrap_or_default()) };
         rows.as_array().into_iter().flatten().map(sample).collect()
     }
+}
+
+/// Podman 5 writes the health behind the time, as "Up 2 minutes (healthy)". What was read once from the
+/// settings would stay "starting" for ever.
+fn health_now(status: &str) -> Option<&str> {
+    let (_, sign) = status.strip_suffix(')')?.rsplit_once('(')?;
+    ["healthy", "unhealthy", "starting"].contains(&sign).then_some(sign)
 }
 
 fn item(r: &Value, (env, health, stop_signal): &(Env, String, String)) -> Item {
@@ -246,7 +264,7 @@ fn item(r: &Value, (env, health, stop_signal): &(Env, String, String)) -> Item {
         state: text(r, "State"),
         started_at: r["StartedAt"].as_i64().unwrap_or(0),
         exit_code: r["ExitCode"].as_i64().unwrap_or(0),
-        health: health.clone(),
+        health: health_now(&text(r, "Status")).unwrap_or(health).into(),
         stop_signal: stop_signal.clone(),
         pod: text(r, "PodName"),
         group: group.clone(), // without a prefix, so logins saved in earlier versions still match
@@ -269,5 +287,16 @@ impl Engine for Podman {
     }
     fn start_group<'a>(&'a self, members: &'a [Item]) -> BoxFuture<'a, Result<()>> {
         Box::pin(self.group_action(members, "start"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_health_of_now_counts() {
+        assert_eq!(health_now("Up 2 minutes (healthy)"), Some("healthy"));
+        assert_eq!((health_now("Up 2 minutes"), health_now("Exited (0) 2 days ago"), health_now("Up 2 minutes (Paused)")), (None, None, None));
     }
 }

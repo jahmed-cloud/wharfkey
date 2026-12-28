@@ -367,6 +367,18 @@ impl Manager {
         Ok(json!({ "freed": r["SpaceReclaimed"].as_u64().unwrap_or(0) }))
     }
 
+    /// What takes up space on that machine, and how much of it nothing uses.
+    pub async fn disk(&self) -> Result<Value> {
+        Ok(disk_rows(&self.client.json("GET", "/system/df", None, 120_000).await?))
+    }
+
+    pub async fn prune_cache(&self, task: &Task) -> Result<()> {
+        task.log("Removing what no build uses at this moment. This can take a few minutes.");
+        let r = self.client.json("POST", "/build/prune?all=1", None, 1_800_000).await?;
+        task.log(&format!("{:.1} GB freed.", r["SpaceReclaimed"].as_f64().unwrap_or(0.0) / 1_073_741_824.0));
+        Ok(())
+    }
+
     pub async fn remove_container(&self, id: &str, volumes: bool) -> Result<()> {
         self.client.raw("DELETE", &format!("/containers/{id}?force=1&v={}", u8::from(volumes)), None, 60_000).await.map(|_| ())
     }
@@ -389,6 +401,28 @@ impl Manager {
     pub async fn remove_network(&self, name: &str) -> Result<()> {
         self.client.raw("DELETE", &format!("/networks/{}", enc(named(name, "That network name is not valid")?)), None, 10_000).await.map(|_| ())
     }
+}
+
+/// Counted the way "docker system df" does it. New engines add it up themselves.
+fn disk_rows(df: &Value) -> Value {
+    let size = |v: &Value| v.as_f64().unwrap_or(0.0).max(0.0); // -1: not known
+    let sum = |rows: &[Value], of: &dyn Fn(&Value) -> f64| rows.iter().map(of).sum::<f64>();
+    let row = |key: &str, usage: &str, count: usize, total: f64, free: f64| {
+        let known = df[usage]["TotalSize"].is_number().then(|| (size(&df[usage]["TotalSize"]), size(&df[usage]["Reclaimable"])));
+        let (total, free) = known.unwrap_or((total, free));
+        json!({ "key": key, "count": count, "size": total, "free": free.min(total) })
+    };
+    let (images, containers, volumes, cache) = (list(df, "Images"), list(df, "Containers"), list(df, "Volumes"), list(df, "BuildCache"));
+    let layers = size(&df["LayersSize"]);
+    let used = sum(images, &|i| if i["Containers"].as_i64().unwrap_or(0) > 0 { size(&i["Size"]) - size(&i["SharedSize"]) } else { 0.0 });
+    let volume = |v: &Value| size(&v["UsageData"]["Size"]);
+    let own = |c: &Value| if c["Shared"] == true { 0.0 } else { size(&c["Size"]) };
+    json!({ "disk": [
+        row("images", "ImageUsage", images.len(), layers, (layers - used).max(0.0)),
+        row("cache", "BuildCacheUsage", cache.len(), sum(cache, &own), sum(cache, &|c| if c["InUse"] == true { 0.0 } else { own(c) })),
+        row("volumes", "VolumeUsage", volumes.len(), sum(volumes, &volume), sum(volumes, &|v| if v["UsageData"]["RefCount"] == 0 { volume(v) } else { 0.0 })),
+        row("containers", "ContainerUsage", containers.len(), sum(containers, &|c| size(&c["SizeRw"])), sum(containers, &|c| if c["State"] == "running" { 0.0 } else { size(&c["SizeRw"]) })),
+    ] })
 }
 
 /// Collects what arrives within that time.
@@ -433,6 +467,22 @@ mod tests {
         for wrong in [json!({ "image": "" }), json!({ "image": "x; rm" }), json!({ "image": "x", "name": "-x" }), json!({ "image": "x", "ports": "70000:80" }), json!({ "image": "x", "env": "no value" }), json!({ "image": "x", "volumes": "data" })] {
             assert_eq!(container_spec(&wrong, false).unwrap_err().status, 400, "{wrong}");
         }
+    }
+
+    #[test]
+    fn space_is_counted_like_docker_does() {
+        let mut df = json!({
+            "LayersSize": 1000,
+            "Images": [{ "Size": 700, "SharedSize": 100, "Containers": 2 }, { "Size": 400, "SharedSize": 100, "Containers": 0 }],
+            "Containers": [{ "State": "running", "SizeRw": 5 }, { "State": "exited", "SizeRw": 7 }, { "State": "exited" }],
+            "Volumes": [{ "UsageData": { "Size": 30, "RefCount": 1 } }, { "UsageData": { "Size": 20, "RefCount": 0 } }, { "UsageData": { "Size": -1, "RefCount": 0 } }],
+            "BuildCache": [{ "Size": 50, "InUse": false, "Shared": false }, { "Size": 60, "InUse": true, "Shared": false }, { "Size": 70, "InUse": false, "Shared": true }],
+        });
+        let short = |df: &Value| list(&disk_rows(df), "disk").iter().map(|r| (text(r, "key"), r["size"].as_f64().unwrap(), r["free"].as_f64().unwrap())).collect::<Vec<_>>();
+        assert_eq!(short(&df), [("images".into(), 1000.0, 400.0), ("cache".into(), 110.0, 50.0), ("volumes".into(), 50.0, 20.0), ("containers".into(), 12.0, 7.0)]);
+        df["BuildCacheUsage"] = json!({ "TotalSize": 111, "Reclaimable": 99 });
+        assert_eq!(short(&df)[1], ("cache".into(), 111.0, 99.0));
+        assert!(short(&Value::Null).iter().all(|r| r.1 == 0.0 && r.2 == 0.0), "an engine that says nothing");
     }
 
     #[test]

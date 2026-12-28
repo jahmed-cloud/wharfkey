@@ -1,11 +1,13 @@
 // Wharfkey page: sidebar, the app list with its details panel, links, logins, ports and settings.
 // Images, compose, volumes and networks are in manage.js; setup and sign-in in gate.js.
 
-import { $, APP_ICONS, api, ask, button, bytes, copy, dialog, h, icon, iconBtn, options, paint, since, table, toast } from './ui.js';
+import {
+  $, APP_ICONS, api, ask, button, bytes, copy, dialog, h, holdsSelection, icon, iconBtn, keepTyped, options, paint, remember, remembered, since, table, toast,
+} from './ui.js';
 import { createManagePages } from './manage.js';
 import { pass, passwordChoices } from './gate.js';
 import {
-  allLogins, allPorts, appMatches, buildApps, failed, hostOf, isOn, isOneShot, linkGroups, safeUrl, statusText,
+  allLogins, allPorts, appMatches, buildApps, failed, hostOf, isOn, isOneShot, isUnhealthy, linkGroups, safeUrl, statusText,
 } from './model.js';
 
 const PAGES = {
@@ -26,20 +28,15 @@ let state = null; // last answer from the server
 let apps = [];
 let stats = {};
 let offline = '';
-function remembered(name) {
-  try {
-    return localStorage.getItem(name) || '';
-  } catch {
-    return ''; // storage is off
-  }
-}
+const noLogs = () => ({ container: '', text: '', find: '', live: false, times: ui.logs.times, lines: ui.logs.lines, atEnd: true, top: 0 });
 const ui = {
   page: 'apps', open: '', tab: 'overview', words: '', filter: 'all', rev: 0,
   where: remembered('where'), // the machine to look at: '' for all, 'here' for this PC, or one of the servers
   shown: new Set(), secretsOpen: new Set(),
   busy: new Map(), // what is being done: "app:docker:shop" -> "stop"
   trouble: new Map(), // what did not work, shown until it is solved or tried again
-  logs: { container: '', text: '', find: '', live: false },
+  logs: { container: '', text: '', find: '', live: false, times: false, lines: 500, atEnd: true, top: 0 },
+  stopping: new Set(), // the apps that "Stop all" is about
   programs: { list: null, services: false, loading: false, error: '' },
   portCheck: { value: '', result: null },
   conn: '', // the engine or server chosen on the Manage pages
@@ -55,7 +52,7 @@ const inView = (conn) => !ui.where || (ui.where === 'here' ? LOCAL.includes(conn
 const seenApps = () => apps.filter((a) => inView(a.conn));
 function lookAt(where) {
   ui.where = where;
-  localStorage.setItem('where', where);
+  remember('where', where);
   manager.visited();
   redraw();
 }
@@ -76,10 +73,15 @@ function readHash() {
     $('#search').value = '';
     window.scrollTo(0, 0);
   }
-  const target = next === 'apps' && open ? decodeURIComponent(open) : '';
+  let target = '';
+  try {
+    if (next === 'apps' && open) target = decodeURIComponent(open);
+  } catch {
+    /* an address that was cut off or typed wrong: show the list */
+  }
   if (target !== ui.open) {
     ui.tab = 'overview';
-    ui.logs = { container: '', text: '', find: '', live: false };
+    ui.logs = noLogs();
     ui.command = { container: '', text: '', output: '', busy: false };
   }
   if (next !== ui.page) manager.visited(); // fetch the lists again
@@ -117,13 +119,13 @@ function plain(value, what) {
 const none = () => h('span', { class: 'faint' }, '–');
 
 function dot(status) {
-  const cls = { running: 'on', partial: 'part', starting: 'part', stopping: 'part', error: 'bad' }[status] || '';
+  const cls = { running: 'on', partial: 'part', starting: 'part', stopping: 'part', paused: 'part', unhealthy: 'part', looping: 'bad', restarting: 'bad', error: 'bad' }[status] || '';
   return h('span', { class: `dot ${cls}`, 'aria-hidden': 'true' });
 }
 
 // What is happening to an app at this moment, asked for here or elsewhere.
 function doing(app) {
-  return ui.busy.get(`app:${app.key}`) || (app.containers.some((c) => c.state === 'stopping') || (ui.busy.has('all') && stoppable().includes(app)) ? 'stop' : '');
+  return ui.busy.get(`app:${app.key}`) || (app.containers.some((c) => c.state === 'stopping') || (ui.busy.has('all') && ui.stopping.has(app.key) && app.anyOn) ? 'stop' : '');
 }
 
 function statusChip(app) {
@@ -133,7 +135,7 @@ function statusChip(app) {
     const text = { stop: app.total > 1 && left ? `Stopping, ${left} left` : 'Stopping', restart: 'Restarting', open: app.running === app.total ? 'Waiting for it' : 'Starting', start: app.total > 1 ? `Starting, ${app.running} of ${app.total}` : 'Starting' }[now];
     return h('span', { class: 'chip part', role: 'status' }, icon('loader', 'spin'), text);
   }
-  const cls = { running: 'on', partial: 'part', starting: 'part', error: 'bad' }[app.status] || '';
+  const cls = { running: 'on', partial: 'part', starting: 'part', paused: 'part', unhealthy: 'part', looping: 'bad', error: 'bad' }[app.status] || '';
   return h('span', { class: `chip ${cls}` }, statusText(app));
 }
 
@@ -168,13 +170,14 @@ function cpuCell(containers) {
 function appButtons(app) {
   const busy = doing(app) || (app.containers.some((c) => ui.busy.has(`item:${c.id}`)) ? 'item' : '');
   const buttons = [];
-  if (app.url && app.anyOn) buttons.push(link(app.url, [icon('external'), 'Open'], 'btn small open'));
+  const on = app.anyOn && app.status !== 'paused';
+  if (app.url && on) buttons.push(link(app.url, [icon('external'), 'Open'], 'btn small open'));
   else if (app.url && app.engine !== 'k8s') {
     buttons.push(h('button', { type: 'button', class: 'btn small', disabled: Boolean(busy), title: `Start ${app.name}, then open ${app.url} once it answers`, 'data-fk': `so:${app.key}`, onclick: () => startAndOpen(app) },
       icon(busy === 'open' ? 'loader' : 'external', busy === 'open' ? 'spin' : ''), 'Start & open'));
   } else buttons.push(h('span'));
   // While something is going on, the button stays what it was.
-  const action = { stop: 'stop', start: 'start', open: 'start' }[busy] || (app.anyOn ? 'stop' : 'start');
+  const action = { stop: 'stop', start: 'start', open: 'start' }[busy] || (on ? 'stop' : 'start');
   buttons.push(h('button', { type: 'button', class: `btn small ${action === 'stop' ? 'danger' : 'go'}`, disabled: Boolean(busy), 'data-fk': `act:${app.key}`, onclick: () => appAction(app, action) },
     icon(busy === action ? 'loader' : action === 'stop' ? 'stop' : 'play', busy === action ? 'spin' : ''), action === 'stop' ? 'Stop' : 'Start'));
   return buttons;
@@ -200,15 +203,17 @@ function appRow(app) {
   h('div', { class: 'cell-actions' }, appButtons(app), pinButton(app.key, app.pinned, app.name)));
 }
 
-// What "Stop all" is about: only the machine that is shown, if one is chosen.
-const stoppable = () => seenApps().filter((a) => a.anyOn && a.engine !== 'k8s');
+// What "Stop all" is about: what is on the page, so only the machine and the words that were chosen.
+const stoppable = () => seenApps().filter((a) => a.anyOn && a.engine !== 'k8s' && appMatches(a, ui.words));
 
 function appsPage() {
-  const byFilter = { all: () => true, running: (a) => a.anyOn, stopped: (a) => !a.anyOn };
+  const byFilter = { all: () => true, running: (a) => a.anyOn, stopped: (a) => !a.anyOn, attention: (a) => a.attention };
   const found = seenApps().filter((a) => appMatches(a, ui.words));
+  // Only there when it has something to say, or while you look at it.
+  if (ui.filter !== 'attention' && !found.some(byFilter.attention)) delete byFilter.attention;
   const shown = found.filter(byFilter[ui.filter]);
   const on = stoppable();
-  const label = { all: 'All', running: 'Running', stopped: 'Stopped' };
+  const label = { all: 'All', running: 'Running', stopped: 'Stopped', attention: 'Needs attention' };
   const bar = h('div', { class: 'toolbar wrap' },
     h('div', { class: 'segments', role: 'group', 'aria-label': 'Show' }, Object.keys(byFilter).map((f) => h('button', {
       type: 'button', 'aria-pressed': String(ui.filter === f), 'data-fk': `filter:${f}`,
@@ -216,15 +221,15 @@ function appsPage() {
         ui.filter = f;
         redraw();
       },
-    }, ui.filter === f ? icon('check') : null, label[f], h('span', { class: 'count' }, found.filter(byFilter[f]).length)))),
+    }, ui.filter === f ? icon('check') : f === 'attention' ? icon('warning') : null, label[f], h('span', { class: 'count' }, found.filter(byFilter[f]).length)))),
     h('span', { class: 'spacer' }),
-    on.length ? h('button', { type: 'button', class: 'btn quiet', disabled: ui.busy.has('all'), onclick: stopAll }, icon(ui.busy.has('all') ? 'loader' : 'stop', ui.busy.has('all') ? 'spin' : ''), 'Stop all') : null);
+    on.length ? h('button', { type: 'button', class: 'btn quiet', disabled: ui.busy.has('all'), onclick: stopAll }, icon(ui.busy.has('all') ? 'loader' : 'stop', ui.busy.has('all') ? 'spin' : ''), ui.words ? `Stop these ${on.length}` : 'Stop all') : null);
   if (!seenApps().length) return [empty('No apps found yet', 'Containers and workloads show up here by themselves a few seconds after you create them.')];
   return [bar, shown.length
     ? h('div', { class: 'app-list' },
       h('div', { class: 'app-head', 'aria-hidden': 'true' }, h('span', {}, 'App'), h('span', {}, 'Status'), h('span', {}, 'Address'), h('span', { title: '100% is one full processor core' }, 'Load'), h('span')),
       shown.map(appRow))
-    : empty('Nothing here', ui.words ? `No app matches “${ui.words}”.` : ui.filter === 'running' ? 'No app is running.' : 'Every app is running.')];
+    : empty('Nothing here', ui.words ? `No app matches “${ui.words}”.` : { running: 'No app is running.', attention: 'Every app is fine.' }[ui.filter] || 'Every app is running.')];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -288,7 +293,7 @@ function overviewTab(app) {
     parts.push(h('section', {}, det));
   }
 
-  if (app.conn === 'podman' || app.conn === 'docker') {
+  if (state.startup.supported && (app.conn === 'podman' || app.conn === 'docker')) {
     parts.push(h('section', {}, h('h3', {}, 'Options'),
       toggle(app.autostart, 'Start this app when I sign in to Windows', (ev) => save('PUT', '/api/autostart', { key: app.key, on: ev.target.checked }), `auto:${app.key}`)));
   }
@@ -298,6 +303,8 @@ function overviewTab(app) {
 function containerState(c) {
   if (c.engine === 'k8s') return c.desired === 0 ? 'Scaled to 0' : `${c.ready} of ${c.desired} ready`;
   if (c.state === 'stopping') return 'Stopping…';
+  if (c.state === 'paused') return 'Paused';
+  if (c.state === 'restarting') return `Keeps stopping and starting again${c.exitCode ? ` (exit code ${c.exitCode})` : ''}. Its logs say why`;
   if (c.state === 'running') return `Up ${since(c.startedAt)}${c.health ? `, ${c.health}` : ''}`;
   if (isOneShot(c)) return 'One-off job, finished';
   if (failed(c)) return `Stopped with an error (exit code ${c.exitCode})`;
@@ -310,11 +317,12 @@ function containersTab(app) {
     const on = isOn(c);
     const run = (action) => itemAction(c, action);
     return h('li', { class: 'container' },
-      dot(c.health === 'unhealthy' || failed(c) ? 'error' : c.state),
+      dot(isUnhealthy(c) || failed(c) ? 'error' : c.state),
       h('span', { class: 'two-lines' }, h('b', { title: c.name }, c.service), h('small', {}, containerState(c)),
         h('small', { class: 'mono', title: c.image }, c.image.replace(/(^|, )(docker\.io\/(library\/)?|localhost\/)/g, '$1')),
         c.internal.length ? h('small', { title: 'Only other containers can reach these ports' }, `Internal ports: ${c.internal.join(', ')}`) : null),
       h('span', { class: 'end' }, c.state === 'running' ? h('small', { class: 'cpu' }, cpuCell([c])) : null,
+        c.state === 'paused' && !busy ? iconBtn('play', `Continue ${c.service}`, () => run('start'), { class: 'go' }) : null,
         busy ? h('span', { class: 'icon-btn' }, icon('loader', 'spin'))
           : on ? iconBtn('stop', `Stop ${c.service}`, () => run('stop'), { class: 'stop' }) : iconBtn('play', `Start ${c.service}`, () => run('start'), { class: 'go' }),
         iconBtn('restart', `Restart ${c.service}`, () => run('restart'), { disabled: Boolean(busy) || !on }),
@@ -344,10 +352,25 @@ function logsTab(app) {
           fillLogs();
         },
       }),
+      iconBtn('copy', 'Copy these lines', () => copy(shownLogs(), 'Log'), { 'data-fk': 'log-copy' }),
+      iconBtn('pull', 'Save these lines as a file', () => {
+        const c = app.containers.find((x) => x.id === ui.logs.container);
+        saveFile(`${c ? c.name : app.name}-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.log`, shownLogs(), 'text/plain');
+      }, { 'data-fk': 'log-save' })),
+    h('div', { class: 'log-tools more' },
       toggle(ui.logs.live, 'Live', (ev) => {
         ui.logs.live = ev.target.checked;
         if (ui.logs.live) loadLogs();
-      }, 'log-live')),
+      }, 'log-live'),
+      toggle(ui.logs.times, 'Times', (ev) => {
+        ui.logs.times = ev.target.checked;
+        loadLogs();
+      }, 'log-times'),
+      h('span', { class: 'spacer' }),
+      h('select', { class: 'low', 'aria-label': 'How many lines', 'data-fk': 'log-lines', onchange: (ev) => {
+        ui.logs.lines = Number(ev.target.value);
+        loadLogs();
+      } }, options([[500, 'Last 500'], [2000, 'Last 2000'], [5000, 'Last 5000']], ui.logs.lines))),
     h('pre', { id: 'log-text', tabindex: '0', 'aria-label': 'Log lines' }),
   ];
 }
@@ -401,12 +424,17 @@ async function removeContainer(app, c) {
 function detailPanel(app) {
   const tabs = { overview: 'Overview', containers: app.engine === 'k8s' ? 'Workloads' : 'Containers', logs: 'Logs', ...(app.engine === 'k8s' ? {} : { command: 'Command' }) };
   const busy = ui.busy.has(`app:${app.key}`);
+  // An update makes new containers. Then the logs of the old one are no use any more.
+  if (ui.tab === 'logs' && !app.containers.some((c) => c.id === ui.logs.container)) {
+    Object.assign(ui.logs, { container: mainContainer(app).id, text: 'Loading…', atEnd: true });
+    loadLogs();
+  }
   return [
     h('div', { class: 'detail-head' }, tile(app.icon),
       h('span', { class: 'two-lines' }, h('h2', {}, app.name), h('small', {}, app.place)), statusChip(app),
       iconBtn('x', 'Close details', () => go('apps'), { 'data-fk': 'close' })),
     h('div', { class: 'detail-actions' }, appButtons(app).filter((b) => b.className),
-      app.anyOn && app.status !== 'running' ? h('button', { type: 'button', class: 'btn small go', disabled: busy, onclick: () => appAction(app, 'start') }, icon('play'), 'Start the rest') : null,
+      app.running && app.running < app.total ? h('button', { type: 'button', class: 'btn small go', disabled: busy, onclick: () => appAction(app, 'start') }, icon('play'), 'Start the rest') : null,
       app.anyOn ? h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: () => appAction(app, 'restart') }, icon('restart'), 'Restart') : null,
       h('button', { type: 'button', class: 'btn small', onclick: () => editApp(app) }, icon('edit'), 'Edit'),
       app.folder ? iconBtn('folder', `Copy folder path: ${app.folder}`, () => copy(app.folder, 'Folder path')) : null),
@@ -426,41 +454,69 @@ function detailPanel(app) {
 // Logs
 
 function openLogs(id) {
-  Object.assign(ui.logs, { container: id, text: 'Loading…' });
+  if ($('#log-text')) $('#log-text').textContent = ''; // its place in the old log means nothing in the new one
+  Object.assign(ui.logs, { container: id, text: 'Loading…', atEnd: true });
   redraw();
   loadLogs();
 }
 
+let logsAsked = 0;
+let logsWaiting = false;
 async function loadLogs() {
   const id = ui.logs.container;
   const c = state && state.items.find((i) => i.id === id);
   if (!c) return;
+  logsAsked += 1;
+  const turn = logsAsked;
   let text;
+  logsWaiting = true;
   try {
-    text = (await api('GET', `/api/logs?${new URLSearchParams({ tail: '500', ...ref(c) })}`)).text || '(nothing logged yet)';
+    text = (await api('GET', `/api/logs?${new URLSearchParams({ tail: ui.logs.lines, ...(ui.logs.times ? { times: 1 } : {}), ...ref(c) })}`, undefined, 40)).text || '(nothing logged yet)';
   } catch (e) {
     text = e.message;
   }
-  if (ui.logs.container !== id) return; // another container was picked in the meantime
+  if (turn !== logsAsked) return; // something else was asked for in the meantime
+  logsWaiting = false;
   ui.logs.text = text;
   fillLogs();
 }
 
-function fillLogs() {
+// "2026-12-28T06:01:37.552136100Z" -> "12-28 07:01:37", on the clock of this PC.
+function clock(time) {
+  const t = new Date(time);
+  if (Number.isNaN(t.getTime())) return time;
+  const two = (n) => String(n).padStart(2, '0');
+  return `${two(t.getMonth() + 1)}-${two(t.getDate())} ${two(t.getHours())}:${two(t.getMinutes())}:${two(t.getSeconds())}`;
+}
+
+// Where you are in the log. Asked before it is drawn again.
+function notePlace() {
   const pre = $('#log-text');
-  if (!pre) return;
+  if (pre && pre.firstChild) Object.assign(ui.logs, { top: pre.scrollTop, atEnd: pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40 });
+}
+
+function shownLogs() {
   const words = ui.logs.find.trim().toLowerCase();
   // eslint-disable-next-line no-control-regex
-  const clean = ui.logs.text.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
-  const text = words ? clean.split('\n').filter((l) => l.toLowerCase().includes(words)).join('\n') || 'No line matches.' : clean;
+  let clean = ui.logs.text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
+  if (ui.logs.times) clean = clean.replace(/^(\[[^\]]*\] )?(\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:?\d\d)) ?/gm, (all, pod, time) => `${pod || ''}${clock(time)}  `);
+  return words ? clean.split('\n').filter((l) => l.toLowerCase().includes(words)).join('\n') || 'No line matches.' : clean;
+}
+
+// Follows the end, unless you scrolled up to read. New lines wait while you select some.
+function fillLogs() {
+  const pre = $('#log-text');
+  if (!pre || holdsSelection(pre)) return;
+  const text = shownLogs();
   if (pre.textContent === text) return;
-  const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+  notePlace();
+  const { atEnd, top } = ui.logs;
   pre.textContent = text;
-  if (atEnd) pre.scrollTop = pre.scrollHeight;
+  pre.scrollTop = atEnd ? pre.scrollHeight : top;
 }
 
 setInterval(() => {
-  if (ui.logs.live && ui.tab === 'logs' && ui.open && !document.hidden) loadLogs();
+  if (ui.logs.live && ui.tab === 'logs' && ui.open && !document.hidden && !logsWaiting) loadLogs();
 }, 3000);
 
 // ---------------------------------------------------------------------------------------------
@@ -610,9 +666,9 @@ function thisPc() {
   return h('section', {}, h('h2', {}, 'This PC'), h('div', { class: 'panel' },
       setting('Podman', p.ok ? 'running' : p.installed ? 'error' : '', !p.installed ? 'Not installed.' : p.ok ? `Running, ${p.count} containers.` : machineOn ? 'Running, but not answering. A restart usually fixes this.' : `The Podman machine is ${p.machine ? p.machine.state : 'not answering'}.`,
         p.installed && machineOn ? [machineBtn('restart', 'Restart'), machineBtn('stop', 'Stop')] : p.installed ? machineBtn('start', 'Start') : null),
-      setting('Docker', d.available && !d.isPodman ? (d.ok ? 'running' : 'error') : '', d.available && d.isPodman ? 'Podman answers Docker’s address on this PC, so its containers are listed once, under Podman.'
-        : d.available ? (d.ok ? `${d.name || 'Docker'} ${d.version || ''}, ${d.count} containers.` : d.error)
-          : 'Not running or not installed. Docker Desktop and Rancher Desktop are found by themselves once they run.'),
+      setting('Docker', d.available ? (d.isPodman ? '' : 'running') : /^(Not running|$)/.test(d.reason || '') ? '' : 'error', d.available && d.isPodman ? 'Podman answers Docker’s address on this PC, so its containers are listed once, under Podman.'
+        : d.available ? `${d.name || 'Docker'} ${d.version || ''}, ${d.count} containers.`
+          : `${d.reason || 'Not running or not installed.'} Docker Desktop and Rancher Desktop are found by themselves once they run.`),
       setting('Kubernetes', k.installed && k.contexts.some((c) => c.enabled) ? 'running' : '', k.installed === false ? 'kubectl is not installed. Once it is, your local clusters show up here.'
         : k.installed === null || k.loading ? 'Checking…' : !k.contexts.length ? 'kubectl is installed, but no cluster is set up yet.' : 'Local clusters are on by default. Turn on a remote one only if you mean to: Stop scales its workloads to 0.'),
       k.installed && k.contexts.length ? h('div', { class: 'setting-list' },
@@ -655,16 +711,16 @@ function settingsPage() {
   const report = state.autostart.report;
   return [
     passwordsAndSignIn(),
-    h('section', {}, h('h2', {}, 'When I sign in to Windows'), h('div', { class: 'panel' },
+    !state.startup.supported ? null : h('section', {}, h('h2', {}, 'When I sign in to Windows'), h('div', { class: 'panel' },
       h('div', { class: 'setting-list first' },
-        state.startup.supported ? toggle(state.startup.on, 'Start Wharfkey', (ev) => save('PUT', '/api/settings/startup', { on: ev.target.checked }), 'auto:wharfkey') : null,
+        toggle(state.startup.on, 'Start Wharfkey', (ev) => save('PUT', '/api/settings/startup', { on: ev.target.checked }), 'auto:wharfkey'),
         toggle(state.autostart.podman, 'Start Podman', (ev) => save('PUT', '/api/autostart', { podman: ev.target.checked }), 'auto:podman'),
         own.map((a) => toggle(a.autostart, `Start ${a.name}`, (ev) => save('PUT', '/api/autostart', { key: a.key, on: ev.target.checked }), `auto:${a.key}`))),
-      h('p', { class: 'hint pad' }, state.startup.supported && !state.startup.on && (state.autostart.podman || state.autostart.apps.length) ? h('span', { class: 'warn' }, 'Turn on “Start Wharfkey” as well: it is what starts the others.') : 'Turning on an app starts Podman too when the app needs it.'),
+      h('p', { class: 'hint pad' }, !state.startup.on && (state.autostart.podman || state.autostart.apps.length) ? h('span', { class: 'warn' }, 'Turn on “Start Wharfkey” as well: it is what starts the others.') : 'Turning on an app starts Podman too when the app needs it.'),
       report.ranAt ? h('div', { class: 'report' }, h('b', {}, `Last sign-in, ${new Date(report.ranAt).toLocaleString()}`), report.lines.map((l) => h('p', { class: l.ok ? '' : 'bad' }, l.text)), report.running ? h('p', {}, 'Still working…') : null) : null)),
 
     h('section', {}, h('h2', {}, 'Appearance'), h('div', { class: 'panel' }, setting('Theme', null, '',
-      h('select', { 'aria-label': 'Theme', 'data-fk': 'theme', onchange: (ev) => setTheme(ev.target.value) }, [['system', 'Same as Windows'], ['light', 'Light'], ['dark', 'Dark']].map(([v, t]) => h('option', { value: v, selected: theme === v }, t)))))),
+      h('select', { 'aria-label': 'Theme', 'data-fk': 'theme', onchange: (ev) => setTheme(ev.target.value) }, [['system', 'Same as the system'], ['light', 'Light'], ['dark', 'Dark']].map(([v, t]) => h('option', { value: v, selected: theme === v }, t)))))),
 
     h('section', {}, h('h2', {}, 'Backup'), h('div', { class: 'panel' }, setting('Links and saved logins', null, state.passwords === 'never' ? 'The file leaves out passwords, because they are never shown. Loading a file adds to what you have.' : 'The file contains your saved passwords as plain text, so keep it somewhere private. Loading a file adds to what you have.',
       h('button', { type: 'button', class: 'btn small', onclick: downloadBackup }, 'Download'),
@@ -711,13 +767,9 @@ function passwordsAndSignIn() {
 }
 
 function setTheme(value) {
-  if (value === 'system') {
-    delete document.documentElement.dataset.theme;
-    localStorage.removeItem('theme');
-  } else {
-    document.documentElement.dataset.theme = value;
-    localStorage.setItem('theme', value);
-  }
+  if (value === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = value;
+  remember('theme', value === 'system' ? '' : value);
 }
 
 async function kubeContext(c, on) {
@@ -725,12 +777,16 @@ async function kubeContext(c, on) {
   return save('PUT', '/api/settings/kube', { contexts: { [c.name]: on } });
 }
 
+function saveFile(name, text, type) {
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
 async function downloadBackup() {
   try {
     const data = await api('GET', '/api/backup');
-    const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })), download: `wharfkey-backup-${data.exportedAt.slice(0, 10)}.json` });
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    saveFile(`wharfkey-backup-${data.exportedAt.slice(0, 10)}.json`, JSON.stringify(data, null, 2), 'application/json');
   } catch (e) {
     toast(e.message, true);
   }
@@ -756,6 +812,7 @@ function loadBackup() {
 
 async function signOut() {
   await api('DELETE', '/api/session').catch(() => {});
+  remember('session-key', '');
   location.reload();
 }
 
@@ -799,7 +856,7 @@ function banner() {
   const working = ui.busy.has('machine');
   let text = '';
   let action = null;
-  if (offline) text = `Wharfkey is not running (${offline}). Start it again the way you did before, for example with its shortcut. This page reconnects by itself.`;
+  if (offline) text = offline;
   else if (p && p.installed && !p.ok) {
     const stuck = p.machine && p.machine.state === 'running';
     text = working ? 'Working on Podman. This can take a minute.' : stuck ? 'Podman says it is running but does not answer. This often happens after sleep.' : `Podman is ${p.machine && p.machine.state !== 'unknown' ? p.machine.state : 'not answering'}, so its apps are missing from the list.`;
@@ -827,7 +884,8 @@ function subtitle() {
   }
 }
 
-function render() {
+// quiet: nobody asked for this, there is just news. Then text that is being selected stays selected.
+function render(quiet = false) {
   banner();
   if (!state) return;
   sidebar();
@@ -843,13 +901,14 @@ function render() {
   const pages = { apps: appsPage, links: linksPage, logins: loginsPage, ports: portsPage, machines: machinesPage, settings: settingsPage, ...manager.pages };
   const signature = JSON.stringify([ui.page, ui.rev, state]);
   $('#page').className = `page-${ui.page}`;
-  paint($('#page'), signature, () => pages[ui.page]());
+  if (!quiet || !holdsSelection($('#page'))) paint($('#page'), signature, () => pages[ui.page]());
 
   const app = ui.page === 'apps' && apps.find((a) => a.key === ui.open);
   $('#body').classList.toggle('with-detail', Boolean(app));
   $('#detail').hidden = !app;
+  notePlace();
   // Uptimes move on their own, so the containers tab is also redrawn every minute.
-  if (app) paint($('#detail'), JSON.stringify([ui.rev, app, ui.tab, ui.tab === 'containers' && Math.floor(Date.now() / 60000)]), () => detailPanel(app));
+  if (app && !(quiet && holdsSelection($('#detail')))) paint($('#detail'), JSON.stringify([ui.rev, app, ui.tab, ui.tab === 'containers' && Math.floor(Date.now() / 60000)]), () => detailPanel(app));
   fillLogs();
   fillStats();
 }
@@ -887,10 +946,10 @@ async function load() {
   let problem = '';
   waiting += 1;
   try {
-    next = await api('GET', '/api/state');
+    next = await api('GET', '/api/state', undefined, 90);
   } catch (e) {
-    if (e.status === 401) return pass(load); // signed out, or the server was restarted
-    problem = e.message;
+    if (e.status === 401) return $('#gate').hidden ? pass(load) : undefined; // signed out, or the server was restarted
+    problem = e.status ? `The list could not be read: ${e.message}` : `${e.message} If it is not running, start it the way you did before, for example with its shortcut. This page reconnects by itself.`;
   } finally {
     waiting -= 1;
   }
@@ -901,9 +960,9 @@ async function load() {
     state = next;
     apps = buildApps(state);
     // A problem that solved itself is no longer worth a warning.
-    for (const app of apps) if (troubleOf(app) && !ui.busy.has(`app:${app.key}`) && (troubleOf(app).action === 'stop' ? !app.anyOn : app.status === 'running')) ui.trouble.delete(`app:${app.key}`);
+    for (const app of apps) if (troubleOf(app) && !ui.busy.has(`app:${app.key}`) && (troubleOf(app).action === 'stop' ? !app.anyOn : app.running === app.total)) ui.trouble.delete(`app:${app.key}`);
   }
-  return render();
+  return render(true);
 }
 
 // While something is going on, look every second, so the page shows how far it is.
@@ -986,6 +1045,7 @@ async function stopAll() {
   const on = stoppable();
   const full = (a) => (state.servers.length ? `${a.name} on ${a.place}` : a.name);
   if (!on.length || !await ask(`Stop ${on.length === 1 ? full(on[0]) : `${on.length} apps`}?`, on.length === 1 ? 'You can start it again at any time.' : on.map(full).join('\n'), 'Stop')) return undefined;
+  ui.stopping = new Set(on.map((app) => app.key));
   return whileBusy('all', 'stop', async () => {
     const problems = [];
     await Promise.all(on.map((app) => api('POST', '/api/action', { ...groupRef(app), scope: 'group', action: 'stop' }).catch((e) => {
@@ -1027,7 +1087,7 @@ function startAndOpen(app) {
 // ---------------------------------------------------------------------------------------------
 // Editor for links and for your own login on an app
 
-let editing = null; // { save(body), remove(), }
+let editing = null; // { onSave(body), onDelete(), isLink, before }
 let chosenIcon = '';
 const field = (name) => $('#editor-form').elements.namedItem(name);
 
@@ -1060,9 +1120,13 @@ function openEditor({ title, entry, isLink, canDelete, fallbackIcon, onSave, onD
   chosenIcon = entry.icon || '';
   drawIcons(fallbackIcon);
   $('#editor-delete').hidden = !canDelete;
+  editing.before = typed();
   $('#editor').showModal();
   field(isLink && !entry.name ? 'name' : 'url').focus();
 }
+
+const typed = () => JSON.stringify([chosenIcon, ...['name', 'category', 'url', 'username', 'password', 'notes'].map((name) => field(name).value)]);
+keepTyped($('#editor'), () => Boolean(editing) && typed() !== editing.before);
 
 function editLink(item, prefill) {
   openEditor({
@@ -1124,8 +1188,10 @@ function drawFold() {
   $('#fold').setAttribute('aria-label', text);
 }
 $('#fold').addEventListener('click', () => {
-  localStorage.setItem('menu', document.documentElement.classList.contains('rail') ? 'large' : 'small');
+  const small = !document.documentElement.classList.contains('rail');
+  remember('menu', small ? 'small' : 'large');
   window.dispatchEvent(new Event('menu-size'));
+  document.documentElement.classList.toggle('rail', small); // also when nothing can be remembered
   drawFold();
 });
 drawFold();
@@ -1151,7 +1217,7 @@ document.addEventListener('keydown', (ev) => {
   else if (ev.key === 'Escape' && !typing && ui.open) go('apps');
 });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) load();
+  if (!document.hidden && $('#gate').hidden) load(); // not while signing in: you may just have fetched the password
 });
 window.addEventListener('hashchange', () => {
   menu(false);

@@ -18,6 +18,7 @@ mod jobs;
 mod kube;
 mod manage;
 mod net;
+mod peer;
 mod podman;
 mod server;
 mod shortcuts;
@@ -159,7 +160,8 @@ fn open_page(url: &str) {
 
 async fn stop(port: u16) -> bool {
     let Some(info) = running(port).await else { return false };
-    let pid = info["pid"].as_u64().unwrap_or(0).to_string();
+    // 0 and 1 mean something else to "kill": everything of ours, and the whole system.
+    let Some(pid) = info["pid"].as_u64().filter(|p| *p > 1).map(|p| p.to_string()) else { return false };
     // On Windows a stopped program leaves its children behind, such as a kubectl port-forward.
     if cfg!(windows) {
         util::run("taskkill.exe", &["/PID", &pid, "/T", "/F"], 10_000, &[]).await;
@@ -193,7 +195,7 @@ fn keep_output_to_ourselves() {
 
 /// Starts this program once more, in the background, with its output in a log file.
 fn in_background(args: &[&OsStr], home: &Path, log: &Path, sign_in: bool) -> Result<std::process::Child> {
-    std::fs::create_dir_all(home)?;
+    util::private_folder(home)?;
     let out = std::fs::File::create(log)?;
     let mut server = std::process::Command::new(std::env::current_exe()?);
     server.args(args).arg("--home").arg(home).current_dir(home);
@@ -394,7 +396,7 @@ async fn main_command(o: Options) -> Result<()> {
     }
     if o.reset_login {
         stop(o.port).await;
-        store::Store::open(&home).change_settings(|s| s.login = None)?;
+        store::Store::open(&home)?.change_settings(|s| s.login = None)?;
         println!("Sign-in is off. Turn it on again in Settings.");
     }
     match o.command.as_str() {

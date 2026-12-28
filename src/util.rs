@@ -2,7 +2,9 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::sync::{Arc, RwLock};
+use std::io::{ErrorKind, Write};
+use std::path::Path;
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
@@ -50,6 +52,70 @@ impl From<serde_json::Error> for Error {
     fn from(e: serde_json::Error) -> Self {
         Self::new(format!("Could not read the answer: {e}"))
     }
+}
+
+// -- Files ---------------------------------------------------------------------------------------
+
+/// Tries again for a moment when another program, such as a virus scanner, holds on to the file.
+fn patiently<T>(mut work: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..20 {
+        match work() {
+            Err(e) if matches!(e.kind(), ErrorKind::PermissionDenied | ErrorKind::ResourceBusy) || e.raw_os_error() == Some(32) && cfg!(windows) => std::thread::sleep(Duration::from_millis(25)),
+            done => return done,
+        }
+    }
+    work()
+}
+
+/// What is in a file of ours. None: it is not there yet. A file that is there but cannot be read is an
+/// error, because starting empty would write over it later.
+pub fn read_own(file: &Path) -> Result<Option<Vec<u8>>> {
+    match patiently(|| std::fs::read(file)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::new(format!("{} could not be read: {e}", file.display()))),
+    }
+}
+
+/// Keeps a copy of a file that makes no sense, before a new one takes its place.
+pub fn keep_aside(file: &Path) {
+    let mut copy = file.as_os_str().to_owned();
+    copy.push(format!(".unreadable-{}", now_ms()));
+    let _ = std::fs::copy(file, copy);
+}
+
+/// Only you may read these files. Written through a temporary file that is on the disk before it takes
+/// the place of the old one, so neither a crash nor a power cut leaves half a file.
+pub fn write_private(file: &Path, content: &[u8]) -> Result<()> {
+    let mut temp = file.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = Path::new(&temp);
+    let _ = std::fs::remove_file(temp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut out = options.open(temp)?;
+    out.write_all(content)?;
+    out.sync_all()?;
+    drop(out);
+    patiently(|| std::fs::rename(temp, file))?;
+    Ok(())
+}
+
+/// Makes a folder that only you can look into. One that is already there stays as it is.
+pub fn private_folder(folder: &Path) -> Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    Ok(builder.create(folder)?)
 }
 
 // -- Running programs ----------------------------------------------------------------------------
@@ -305,7 +371,7 @@ pub fn detect_logins(env: &Env) -> (Vec<Login>, Vec<Secret>) {
         logins.push(Login { label: or(label, key), user: String::new(), user_key: String::new(), password: value.clone(), password_key: key.clone(), kind: Some("token") });
         used.push(key.clone());
     }
-    let with_login = Regex::new(r"://[^/\s]*:[^@/\s]*@").unwrap();
+    static WITH_LOGIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"://[^/\s]*:[^@/\s]*@").unwrap());
     let mut secrets = Vec::new();
     for (key, value) in &env.0 {
         if used.contains(key) || value.is_empty() {
@@ -313,7 +379,7 @@ pub fn detect_logins(env: &Env) -> (Vec<Login>, Vec<Secret>) {
         }
         let k = key.to_ascii_uppercase();
         let named = k.contains("SECRET") || k.contains("PRIVATE") || k.contains("CREDENTIAL") || k == "KEY" || k.ends_with("_KEY");
-        let address = ["_URL", "_URI", "_DSN"].iter().any(|e| k.ends_with(e)) && with_login.is_match(value);
+        let address = ["_URL", "_URI", "_DSN"].iter().any(|e| k.ends_with(e)) && WITH_LOGIN.is_match(value);
         if named || address {
             secrets.push(Secret { key: key.clone(), value: value.clone() });
         }
@@ -485,7 +551,6 @@ pub struct Item {
     pub kube: Option<crate::kube::Workload>,
 }
 
-/// Marks host ports that more than one container wants.
 /// Still doing something, so there is something to stop.
 pub fn is_on(state: &str) -> bool {
     !["exited", "created", "stopped", "configured", "dead", "removing"].contains(&state)
@@ -523,10 +588,12 @@ pub fn undone(items: &[Item], action: &str) -> Vec<String> {
         // A job that has done its work ends with 0. Anything else gave up at once.
         (_, "exited" | "stopped") if i.exit_code == 0 => None,
         (_, "exited" | "stopped") => Some(format!("{} started, but stopped again right away with error {}. Its logs say why", i.service, i.exit_code)),
+        (_, "restarting") => Some(format!("{} keeps stopping and starting again. Its logs say why", i.service)),
         _ => Some(format!("{} did not start", i.service)),
     }).collect()
 }
 
+/// Marks host ports that more than one container wants.
 pub fn flag_port_clashes(items: &mut [Item]) {
     let mut wanted: std::collections::HashMap<(u32, String), Vec<String>> = Default::default();
     for item in items.iter() {
@@ -662,6 +729,8 @@ mod tests {
         assert_eq!(check(state("stopping", 0), "stop"), "web is still running");
         assert!(check(state("exited", 1), "start").contains("right away with error 1"));
         assert_eq!(check(state("created", 0), "start"), "web did not start");
+        assert!(check(state("restarting", 1), "start").contains("keeps stopping"));
+        assert_eq!(check(state("restarting", 1), "stop"), "web is still running");
         for (i, action) in [(state("exited", 137), "stop"), (state("running", 0), "start"), (state("running", 0), "restart"), (state("exited", 0), "start")] {
             assert_eq!(check(i, action), "");
         }

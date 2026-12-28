@@ -91,13 +91,15 @@ Your containers appear by themselves. If Podman is not running, the page has a b
 
 ## What it does
 
-- **Apps**: every container, grouped by compose project. Start, stop, restart, read logs, run a command inside.
+- **Apps**: every container, grouped by compose project. Start, stop, restart, run a command inside, and read logs, live, with times, or saved as a file.
+  Apps that are unhealthy or keep restarting are marked under "Needs attention".
   "Start & open" waits until the app answers, then opens it.
 - **Logins**: IDs, passwords and tokens found in container settings, next to the ones you save yourself.
 - **Links**: your own addresses with ID, password, notes and an icon.
 - **Ports**: which app uses which port, clashes, and whether a port is free.
 - **Compose**: write or paste a compose file, start it, update it, remove it.
 - **Images**: pull, search Docker Hub, rename, remove, clean up, and store as files to load later without internet.
+  Also shows what takes up disk space, and cleans up the build cache.
 - **Volumes and networks**: see what uses them, create and delete.
 - **Machines**: this PC, and others you add with one command. See below.
 - **Settings**: passwords, sign-in, what starts when you sign in to Windows, light or dark theme, backup.
@@ -163,9 +165,11 @@ wharfkey --reset-login   turn sign-in off, if you forgot the password
 ## Safety
 
 - **It is made for test logins.** Links and logins you save are kept as plain text in `vault.json`. Do not put production passwords in it.
-- Its page only listens on `127.0.0.1`, so other machines cannot open it, and it refuses requests from other websites. Only the agent can be reached from other machines, and for a short time the message of a machine you add.
+- Its page only listens on this PC (`127.0.0.1` and `::1`), so other machines cannot open it, and it refuses requests from other websites. Only the agent can be reached from other machines, and for a short time the message of a machine you add.
+- Containers cannot use it. On Windows, Docker Desktop lets containers reach the PC's own ports, so Wharfkey refuses what comes from there. On a Mac it cannot tell, so turn sign-in on if you run containers you do not trust. The same goes for containers with `--network host` on Linux.
 - The sign-in password is stored as a salted hash, never as text.
 - Anyone who can use Wharfkey can control your containers. On a shared machine, turn sign-in on.
+- On Linux and Mac, only you can read its files.
 - Remote Kubernetes clusters are ignored until you turn one on. Stopping a workload scales it to 0 and remembers the number of copies.
 
 Your data is in the `.wharfkey` folder of your user folder, or in the folder you choose with `--home`:
@@ -204,6 +208,7 @@ npm test     # the page, in public
 ```
 
 GitHub tests every change, builds the programs for all systems, and tries out the packages. The page is plain JavaScript that is built into the program.
+[CLAUDE.md](CLAUDE.md) says where things are and what to look out for, and [CHANGELOG.md](CHANGELOG.md) what changed.
 
 ## Licence
 

@@ -10,6 +10,25 @@ const SVG = 'http://www.w3.org/2000/svg';
 
 export const $ = (sel) => document.querySelector(sel);
 
+// Small choices of this browser. Storage can be switched off; then they last until the page is closed.
+const forNow = new Map();
+export function remembered(name) {
+  try {
+    return localStorage.getItem(name) || forNow.get(name) || '';
+  } catch {
+    return forNow.get(name) || '';
+  }
+}
+export function remember(name, value) {
+  try {
+    if (value) localStorage.setItem(name, value);
+    else localStorage.removeItem(name);
+    forNow.delete(name);
+  } catch {
+    forNow.set(name, value);
+  }
+}
+
 export function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -44,21 +63,34 @@ export function iconBtn(name, title, onclick, attrs = {}) {
 // Shown again for every message, because only the newest layer is above an open dialog.
 export function toast(message, isError = false) {
   const box = $('#toasts');
-  const el = h('div', { class: `toast${isError ? ' error' : ''}` }, message);
+  for (const old of box.children) if (old.textContent === message) old.remove(); // the same again: once is enough
+  const el = h('div', { class: `toast${isError ? ' error' : ''}`, title: 'Click to close', onclick: () => el.remove() }, message);
   if (box.matches(':popover-open')) box.hidePopover();
   box.showPopover();
   box.append(el);
   setTimeout(() => el.remove(), isError ? 9000 : 3000);
 }
 
-export async function api(method, path, body) {
-  const res = await fetch(path, {
-    method,
-    headers: { 'X-Portal': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+// These answer with the second half of the session (see src/auth.rs). The cookie also goes to every other
+// port of localhost; what this page stores does not.
+const NEW_SESSION = new Set(['/api/session', '/api/setup', '/api/settings/login']);
+
+export async function api(method, path, body, seconds = 0) {
+  const key = remembered('session-key');
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: { 'X-Portal': '1', ...(key ? { 'X-Wharfkey-Key': key } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: seconds ? AbortSignal.timeout(seconds * 1000) : undefined,
+    });
+  } catch (e) {
+    throw new Error(e.name === 'TimeoutError' ? 'Wharfkey took too long to answer.' : 'Wharfkey does not answer.');
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || `${res.status} ${res.statusText}`), { status: res.status });
+  if (method !== 'GET' && NEW_SESSION.has(path)) remember('session-key', data.key || '');
   return data;
 }
 
@@ -71,16 +103,35 @@ export async function copy(text, what) {
   }
 }
 
-// Redraws a region only when what it shows has changed, and keeps keyboard focus where it was.
+// Is some text in here selected? Then somebody is about to copy it.
+export function holdsSelection(el) {
+  const s = getSelection();
+  return Boolean(el && s && !s.isCollapsed && el.contains(s.anchorNode));
+}
+
+// Finds the same control again after a redraw: by its own key, or else by what it says.
+function placeOf(el, control) {
+  const { fk } = control.dataset;
+  if (fk) return () => el.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
+  const says = (x) => x.getAttribute('aria-label') || x.textContent;
+  const same = () => [...el.querySelectorAll(control.tagName)].filter((x) => says(x) === says(control));
+  const at = same().indexOf(control);
+  return () => same()[at];
+}
+
+// Redraws a region only when what it shows has changed, and keeps keyboard focus and sideways
+// scrolling where they were.
 export function paint(el, signature, build) {
   if (el.paintedAs === signature) return false;
   const active = document.activeElement;
-  const focusKey = active && el.contains(active) ? active.dataset.fk : '';
-  const caret = focusKey && active.selectionStart; // null for fields without one
+  const find = active && active !== el && el.contains(active) ? placeOf(el, active) : null;
+  const caret = find && active.selectionStart; // null for fields without one
+  const aside = [...el.querySelectorAll('.table-wrap')].map((t) => t.scrollLeft);
   el.replaceChildren(...[build()].flat(3).filter(Boolean));
   el.paintedAs = signature;
-  if (focusKey) {
-    const again = el.querySelector(`[data-fk="${CSS.escape(focusKey)}"]`);
+  if (aside.some(Boolean)) el.querySelectorAll('.table-wrap').forEach((t, i) => { t.scrollLeft = aside[i] || 0; });
+  if (find) {
+    const again = find();
     if (again) again.focus({ preventScroll: true });
     if (again && Number.isInteger(caret)) again.setSelectionRange(caret, active.selectionEnd);
   }
@@ -101,11 +152,25 @@ export function bytes(n) {
   return `${(n / 1024 ** 3).toFixed(1)} GB`;
 }
 
+// Asks before Escape throws away what was typed. changed() says whether there is anything to lose.
+export function keepTyped(el, changed) {
+  const leave = async () => {
+    if (!changed() || await ask('Close without saving?', 'What you changed here is lost.', 'Close', { danger: true })) el.close();
+  };
+  el.addEventListener('cancel', (ev) => {
+    if (ev.target !== el || !changed()) return;
+    ev.preventDefault();
+    leave();
+  });
+  return leave;
+}
+
 // A dialog that disappears from the page when it closes. Returns { close, el }.
-export function dialog(title, content, { actions = [], cls = '', wide = false, onClose } = {}) {
+export function dialog(title, content, { actions = [], cls = '', wide = false, onClose, changed } = {}) {
   const el = h('dialog', { class: `${cls}${wide ? ' wide' : ''}`, 'aria-label': title });
   const close = () => el.close();
-  el.append(h('div', { class: 'dialog-body' }, h('div', { class: 'dialog-title' }, h('h2', {}, title), cls === 'ask' ? null : iconBtn('x', 'Close', close)), content,
+  const leave = changed ? keepTyped(el, changed) : close;
+  el.append(h('div', { class: 'dialog-body' }, h('div', { class: 'dialog-title' }, h('h2', {}, title), cls === 'ask' ? null : iconBtn('x', 'Close', leave)), content,
     actions.length ? h('div', { class: 'dialog-actions' }, h('span', { class: 'spacer' }), actions) : null));
   el.addEventListener('close', () => {
     el.remove();

@@ -50,14 +50,15 @@ async function transcript(commandLine) {
   const server = spawn(cmd === 'node' ? process.execPath : path.resolve(cmd), args, { env, stdio: ['ignore', 'ignore', process.env.SHOW_ERRORS ? 'inherit' : 'ignore'] });
   const lines = [];
   let cookie = '';
+  let key = ''; // the second half of a session, which version 1 does not have
 
   function raw(method, url, body, headers = {}) {
     return new Promise((resolve, reject) => {
       const data = body === undefined ? null : typeof body === 'string' ? body : JSON.stringify(body);
-      const req = http.request({ host: '127.0.0.1', port: ctx.port, method, path: url, headers: { Host: `localhost:${ctx.port}`, 'X-Portal': '1', ...(cookie ? { Cookie: cookie } : {}), ...(data ? { 'Content-Length': Buffer.byteLength(data) } : {}), ...headers } }, (res) => {
+      const req = http.request({ host: '127.0.0.1', port: ctx.port, method, path: url, headers: { Host: `localhost:${ctx.port}`, 'X-Portal': '1', ...(cookie ? { Cookie: cookie } : {}), ...(key ? { 'X-Wharfkey-Key': key } : {}), ...(data ? { 'Content-Length': Buffer.byteLength(data) } : {}), ...headers } }, (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
-        res.on('end', () => { const text = Buffer.concat(chunks).toString('utf8'); let json; try { json = JSON.parse(text); } catch { json = undefined; } resolve({ status: res.statusCode, headers: res.headers, text, json }); });
+        res.on('end', () => { const text = Buffer.concat(chunks).toString('utf8'); let json; try { json = JSON.parse(text); } catch { json = undefined; } if (method !== 'GET' && json?.key) { ({ key } = json); delete json.key; } resolve({ status: res.statusCode, headers: res.headers, text, json }); });
       });
       req.on('error', reject);
       req.end(data || undefined);

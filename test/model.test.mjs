@@ -47,6 +47,17 @@ test('an app that is stopping has not stopped yet', () => {
   assert.equal(app(container('x', 'web', { state: 'exited' })).anyOn, false);
 });
 
+test('an app that is unhealthy, paused or keeps giving up says so, and can be stopped', () => {
+  const app = (...items) => m.buildApps(state(items))[0];
+  const see = (a) => [a.status, m.statusText(a), a.anyOn, a.attention];
+  assert.deepEqual(see(app(container('x', 'web', { health: 'unhealthy' }), container('x', 'db', { health: 'healthy' }))), ['unhealthy', '1 of 2 unhealthy', true, true]);
+  assert.deepEqual(see(app(container('x', 'web', { state: 'restarting', exitCode: 1 }), container('x', 'db'))), ['looping', 'Keeps restarting', true, true]);
+  assert.deepEqual(see(app(container('x', 'web', { state: 'paused' }))), ['paused', 'Paused', true, false]);
+  assert.deepEqual(see(app(container('x', 'web', { state: 'exited', exitCode: 1 }), container('x', 'db'))), ['partial', '1 of 2 running', true, true]);
+  assert.deepEqual(see(app(container('x', 'web', { state: 'exited', exitCode: 1 }))), ['error', 'Stopped with an error', false, false]);
+  assert.deepEqual(see(app(container('x', 'web', { health: 'starting' }))), ['running', 'Running', true, false]);
+});
+
 test('the main address is your own, then the label, then the web part', () => {
   const items = [container('x', 'api', { published: [web(8000)] }), container('x', 'frontend', { published: [web(3000)] })];
   assert.equal(m.buildApps(state(items))[0].url, 'http://localhost:3000');

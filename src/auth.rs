@@ -1,4 +1,8 @@
 //! Optional sign-in. The password is never stored, only a salted scrypt hash of it.
+//!
+//! A session has two halves. The browser sends the cookie to every port of localhost, so also to an app
+//! in a container that you open there. The key is kept by the page itself, which no other port can
+//! read. One without the other is worth nothing.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -15,14 +19,29 @@ const DAY: i64 = 24 * 60 * 60_000;
 
 #[derive(Default)]
 struct Tries {
-    sessions: HashMap<String, i64>, // token -> last used
+    sessions: HashMap<String, Known>, // by token
     misses: u32,
     blocked_until: i64,
+}
+
+struct Known {
+    used: i64,
+    key: String,
+}
+
+/// Both halves of a new session. Empty: the session ended.
+#[derive(Debug, Default, PartialEq)]
+pub struct Session {
+    pub token: String,
+    pub key: String,
 }
 
 pub struct Auth {
     store: Arc<Store>,
     state: Mutex<Tries>,
+    /// One password at a time. Otherwise many sent at once are all looked at before the first counts as
+    /// wrong, and each takes 32 MB of memory.
+    checking: tokio::sync::Mutex<()>,
     now: fn() -> i64,
 }
 
@@ -46,7 +65,7 @@ fn same(a: &str, b: &str) -> bool {
 
 impl Auth {
     pub fn new(store: Arc<Store>) -> Auth {
-        Auth { store, state: Mutex::default(), now: now_ms }
+        Auth { store, state: Mutex::default(), checking: Default::default(), now: now_ms }
     }
 
     fn login(&self) -> Option<LoginHash> {
@@ -57,6 +76,7 @@ impl Auth {
     }
 
     async fn matches(&self, user: &str, password: &str) -> Result<bool> {
+        let _one_at_a_time = self.checking.lock().await;
         let Some(login) = self.login() else { return Ok(false) };
         let left = self.state.lock().unwrap().blocked_until - (self.now)();
         if left > 0 {
@@ -72,34 +92,35 @@ impl Auth {
         Ok(ok)
     }
 
-    fn new_session(&self) -> String {
-        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random::<32>());
+    fn new_session(&self) -> Session {
+        let secret = || base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random::<32>());
+        let (token, key) = (secret(), secret());
         let mut state = self.state.lock().unwrap();
         if state.sessions.len() >= 100 {
-            if let Some(oldest) = state.sessions.iter().min_by_key(|(_, used)| **used).map(|(t, _)| t.clone()) {
+            if let Some(oldest) = state.sessions.iter().min_by_key(|(_, known)| known.used).map(|(t, _)| t.clone()) {
                 state.sessions.remove(&oldest);
             }
         }
-        state.sessions.insert(token.clone(), (self.now)());
-        token
+        state.sessions.insert(token.clone(), Known { used: (self.now)(), key: key.clone() });
+        Session { token, key }
     }
 
     /// Every use keeps a session alive for another day.
-    pub fn allows(&self, token: &str) -> bool {
+    pub fn allows(&self, token: &str, key: &str) -> bool {
         if !self.required() {
             return true;
         }
         let now = (self.now)();
         match self.state.lock().unwrap().sessions.get_mut(token) {
-            Some(used) if now - *used <= DAY => {
-                *used = now;
+            Some(known) if now - known.used <= DAY && same(&known.key, key) => {
+                known.used = now;
                 true
             }
             _ => false,
         }
     }
 
-    pub async fn sign_in(&self, body: &Value) -> Result<String> {
+    pub async fn sign_in(&self, body: &Value) -> Result<Session> {
         if !self.required() {
             return Err(Error::bad("Sign-in is off"));
         }
@@ -114,7 +135,7 @@ impl Auth {
     }
 
     /// Turns sign-in on, changes it, or turns it off (no user). Needs the current password once one is set.
-    pub async fn change(&self, body: &Value) -> Result<String> {
+    pub async fn change(&self, body: &Value) -> Result<Session> {
         if let Some(login) = self.login() {
             if !self.matches(&login.user, &text(body, "current")).await? {
                 return Err(Error::with(403, "The current password is wrong"));
@@ -124,7 +145,7 @@ impl Auth {
         if user.is_empty() {
             self.store.change_settings(|s| s.login = None)?;
             self.state.lock().unwrap().sessions.clear();
-            return Ok(String::new());
+            return Ok(Session::default());
         }
         if user.chars().count() > 100 {
             return Err(Error::bad("That ID is too long"));
@@ -152,14 +173,16 @@ mod tests {
     #[tokio::test]
     async fn sign_in_right_wrong_too_often_changed_and_off() {
         let t = Temp::new();
-        let mut auth = Auth::new(Arc::new(Store::open(&t.0)));
+        let mut auth = Auth::new(Arc::new(Store::open(&t.0).unwrap()));
         auth.now = || CLOCK.load(Ordering::Relaxed);
-        assert!(auth.allows(""), "off by default");
+        assert!(auth.allows("", ""), "off by default");
         assert!(auth.change(&json!({ "user": "me", "password": "short" })).await.unwrap_err().message.contains("at least 8"));
-        let token = auth.change(&json!({ "user": "me", "password": "correct horse" })).await.unwrap();
+        let Session { token, key } = auth.change(&json!({ "user": "me", "password": "correct horse" })).await.unwrap();
         assert!(!std::fs::read_to_string(t.0.join("settings.json")).unwrap().contains("correct horse"));
-        assert!(!auth.allows("") && !auth.allows("guess") && auth.allows(&token));
-        assert!(auth.allows(&auth.sign_in(&json!({ "user": "ME", "password": "correct horse" })).await.unwrap()));
+        assert!(!auth.allows("", "") && !auth.allows("guess", &key) && auth.allows(&token, &key));
+        let other = auth.sign_in(&json!({ "user": "ME", "password": "correct horse" })).await.unwrap();
+        assert!(auth.allows(&other.token, &other.key));
+        assert!(!auth.allows(&token, "") && !auth.allows(&token, &other.key), "the cookie alone, as an app on another port gets it");
         for _ in 0..5 {
             assert_eq!(auth.sign_in(&json!({ "user": "me", "password": "wrong" })).await.unwrap_err().status, 401);
         }
@@ -167,9 +190,20 @@ mod tests {
         CLOCK.fetch_add(31_000, Ordering::Relaxed);
         assert_eq!(auth.change(&json!({ "user": "", "current": "wrong" })).await.unwrap_err().status, 403);
         CLOCK.fetch_add(25 * 3_600_000, Ordering::Relaxed);
-        assert!(!auth.allows(&token), "unused for a day");
-        assert_eq!(auth.change(&json!({ "user": "", "current": "correct horse" })).await.unwrap(), "");
-        assert!(auth.allows(""));
+        assert!(!auth.allows(&token, &key), "unused for a day");
+        assert_eq!(auth.change(&json!({ "user": "", "current": "correct horse" })).await.unwrap(), Session::default());
+        assert!(auth.allows("", ""));
+    }
+
+    #[tokio::test]
+    async fn passwords_sent_at_once_are_counted_like_any_other() {
+        let t = Temp::new();
+        let auth = Auth::new(Arc::new(Store::open(&t.0).unwrap()));
+        auth.change(&json!({ "user": "me", "password": "correct horse" })).await.unwrap();
+        let wrong = json!({ "user": "me", "password": "wrong" });
+        let answers = futures_util::future::join_all((0..12).map(|_| auth.sign_in(&wrong))).await;
+        let count = |status: u16| answers.iter().filter(|a| a.as_ref().err().is_some_and(|e| e.status == status)).count();
+        assert_eq!((count(401), count(429)), (5, 7));
     }
 
     #[tokio::test]

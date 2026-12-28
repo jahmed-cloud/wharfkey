@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use tokio::io::AsyncReadExt;
 use tokio::sync::Notify;
 
-use crate::store::Store;
+use crate::store::{Passwords, Store};
 use crate::util::{at, clean_err, command, describe_port, detect_logins, first, free_port, list, now_ms, program, refresh_path, text, Env, Error, Exec, Item, Port, Ran, Result};
 
 const ANNOTATION: &str = "portal.local/replicas";
@@ -110,7 +110,8 @@ pub struct Reference {
 }
 
 fn is_dns_name(name: &str) -> bool {
-    Regex::new(r"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$").unwrap().is_match(name)
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$").unwrap());
+    NAME.is_match(name)
 }
 
 fn is_local_context(name: &str, server: &str) -> bool {
@@ -341,10 +342,12 @@ impl Kube {
             return Err(first(last.into_iter().rev().collect::<Vec<_>>().join(" "), "kubectl failed"));
         }
         let found: Value = serde_json::from_str(&r.out).map_err(|_| "Could not read kubectl output".to_string())?;
-        let show_system = self.store.settings().kube.show_system_namespaces;
+        let settings = self.store.settings();
+        let show_system = settings.kube.show_system_namespaces;
         let all: Vec<Value> = list(&found, "items").iter().filter(|o| show_system || !is_system(&text(o, "metadata/namespace"))).cloned().collect();
         let workloads: Vec<&Value> = all.iter().filter(|o| o["kind"] == "Deployment" || o["kind"] == "StatefulSet").collect();
-        let secrets = self.fetch_secrets(context, secret_names(&workloads)).await;
+        // Never shown means that nobody has to ask the cluster for them either.
+        let secrets = if settings.passwords == Passwords::Never { Secrets::new() } else { self.fetch_secrets(context, secret_names(&workloads)).await };
         Ok(workloads.into_iter().map(|w| workload(context, w, &all, &secrets)).collect())
     }
 
@@ -474,10 +477,14 @@ impl Kube {
         if errors.is_empty() { Ok(()) } else { Err(Error::new(errors.join("\n"))) }
     }
 
-    pub async fn logs(&self, r: &Reference, tail: u32) -> Result<String> {
+    pub async fn logs(&self, r: &Reference, tail: u32, times: bool) -> Result<String> {
         self.find(r)?;
         let (resource, tail) = (format!("{}/{}", r.kind.to_lowercase(), r.name), format!("--tail={tail}"));
-        let ran = self.kubectl(&["--context", &r.context, "-n", &r.namespace, "logs", &resource, &tail, "--all-containers=true", "--prefix=true", "--request-timeout=15s"], 30_000).await;
+        let mut call = vec!["--context", &r.context, "-n", &r.namespace, "logs", &resource, &tail, "--all-containers=true", "--prefix=true", "--request-timeout=15s"];
+        if times {
+            call.push("--timestamps=true");
+        }
+        let ran = self.kubectl(&call, 30_000).await;
         Ok(first(first(ran.both, &clean_err(&ran.err)), "(no output)"))
     }
 
@@ -595,7 +602,7 @@ mod tests {
     #[tokio::test]
     async fn local_clusters_only_with_addresses_logins_and_remembered_copies() {
         let t = Temp::new();
-        let store = Arc::new(Store::open(&t.0));
+        let store = Arc::new(Store::open(&t.0).unwrap());
         let calls: Arc<Mutex<Vec<String>>> = Arc::default();
         let mut kube = Kube::new(store.clone());
         kube.exec = fake(calls.clone());
@@ -619,5 +626,10 @@ mod tests {
         store.set_kube(&json!({ "showSystemNamespaces": true })).unwrap();
         kube.refresh().await;
         assert_eq!(kube.snapshot().items.len(), 3);
+
+        calls.lock().unwrap().clear();
+        store.set_passwords(&json!("never")).unwrap();
+        kube.refresh().await;
+        assert!(!calls.lock().unwrap().iter().any(|c| c.contains("get secret")), "secrets are not even asked for");
     }
 }

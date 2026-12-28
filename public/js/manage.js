@@ -35,7 +35,7 @@ export function createManagePages(app) {
     data.set(key, d);
     if ((d.fresh && !again) || d.loading) return d;
     Object.assign(d, { loading: true, fresh: true });
-    api('GET', path).then((value) => Object.assign(d, { value, error: '' }), (e) => Object.assign(d, { error: e.message }))
+    api('GET', path).then((value) => Object.assign(d, { value, error: '', at: Date.now() }), (e) => Object.assign(d, { error: e.message }))
       .then(() => {
         d.loading = false;
         app.redraw();
@@ -44,6 +44,16 @@ export function createManagePages(app) {
   }
   function stale() {
     for (const d of data.values()) d.fresh = false;
+  }
+
+  // Adding up the disk space keeps an engine busy for seconds, so an answer is good for a while.
+  function diskOf(c) {
+    const known = data.get(`disk:${c}`);
+    if (known && known.value && Date.now() - known.at < 5 * 60000) return known;
+    return get(`disk:${c}`, `/api/disk?conn=${c}`);
+  }
+  function measureAgain() {
+    for (const [key, d] of data) if (key.startsWith('disk:')) Object.assign(d, { at: 0, fresh: false });
   }
 
   async function doIt(work, message) {
@@ -76,7 +86,14 @@ export function createManagePages(app) {
       try {
         j = await api('GET', `/api/jobs?id=${id}&from=${next}`);
       } catch (e) {
+        if (!e.status && open) { // the connection was gone for a moment; the task goes on
+          status.textContent = 'Waiting for Wharfkey…';
+          setTimeout(step, 2000);
+          return;
+        }
         status.textContent = e.message;
+        bar.hidden = true;
+        cancel.hidden = true;
         return;
       }
       next = j.next;
@@ -95,6 +112,7 @@ export function createManagePages(app) {
       status.textContent = { done: 'Finished.', failed: 'This did not work. The reason is at the end of the output.', cancelled: 'Cancelled.' }[j.status];
       status.className = j.status === 'failed' ? 'bad' : 'hint';
       stale();
+      measureAgain();
       app.reload();
     };
     step();
@@ -136,12 +154,37 @@ export function createManagePages(app) {
   }
 
   function body(d, build) {
+    if (d.value && d.error) return [h('p', { class: 'warn gap' }, `This list may be out of date: ${d.error}`), build(d.value)].flat();
     if (d.value) return build(d.value);
     if (d.error) return h('p', { class: 'warn' }, d.error);
     return h('p', { class: 'faint' }, 'Loading…');
   }
   const users = (list) => (list.length ? h('span', { title: list.join('\n') }, list.slice(0, 2).join(', '), list.length > 2 ? ` and ${list.length - 2} more` : '') : h('span', { class: 'faint' }, 'Not used'));
-  const nothing = () => h('div', { class: 'empty' }, sign('server'), h('b', {}, 'No engine to manage'), h('p', {}, 'Install Podman or Docker on this PC, or add a server in Settings.'));
+  const nothing = () => h('div', { class: 'empty' }, sign('server'), h('b', {}, 'No engine to manage'), h('p', {}, 'Install Podman or Docker on this PC, or add a machine under Machines.'));
+
+  // -- Disk space ------------------------------------------------------------------------------
+
+  function diskSpace(c) {
+    const d = diskOf(c);
+    const rows = d.value ? d.value.disk : [];
+    const find = (key) => rows.find((r) => r.key === key);
+    const card = (key, title, name, free, action) => {
+      const r = find(key);
+      return h('div', { class: 'disk' }, sign(name), h('span', { class: 'two-lines' }, h('small', {}, title),
+        h('b', {}, r ? bytes(r.size) : '…'), h('small', {}, !r ? 'Measuring' : r.free >= 1024 ** 2 ? `${bytes(r.free)} ${free}` : 'All in use')), r && r.free >= 1024 ** 2 ? action : null);
+    };
+    if (d.error && !d.value) return null; // an engine that cannot tell
+    return h('section', { class: 'disk-space', 'aria-label': `Disk space on ${nameOf(c)}` },
+      card('images', 'Images', 'box', 'unused', button('Show', () => {
+        pick.filter = 'unused';
+        app.redraw();
+      }, { cls: 'small quiet' })),
+      card('cache', 'Build cache', 'layers', 'unused', button('Clean up', async () => {
+        if (await ask('Clean up the build cache?', `What no build on ${nameOf(c)} uses at this moment is removed. Images, containers and volumes stay. The next build of each image takes longer, because it starts from the beginning.`, 'Clean up')) startJob('/api/disk/clean', { conn: c }, 'Clean up the build cache');
+      }, { cls: 'small tonal' })),
+      card('volumes', 'Volumes', 'database', 'unused', button('Show', () => app.go('volumes'), { cls: 'small quiet' })),
+      card('containers', 'Containers', 'cluster', 'in stopped ones'));
+  }
 
   // -- Images ----------------------------------------------------------------------------------
 
@@ -187,6 +230,7 @@ export function createManagePages(app) {
           h('td', {}, h('b', {}, r.name.replace(/^docker\.io\/(library\/)?/, '')), r.official ? h('span', { class: 'tag' }, 'Official') : null),
           h('td', { class: 'about' }, r.about), h('td', {}, r.stars.toLocaleString()), h('td', { class: 'right' }, button('Pull', () => pull(r.name), { cls: 'small' })))))
           : h('p', { class: 'faint' }, 'Nothing found.')) : null),
+      words ? null : diskSpace(c),
       h('section', {},
         h('div', { class: 'toolbar wrap' },
           h('div', { class: 'segments', role: 'group', 'aria-label': 'Show' }, Object.entries(filters).map(([id, [text, test]]) => h('button', { type: 'button', 'aria-pressed': String(pick.filter === id), 'data-fk': `img:${id}`, onclick: () => {
@@ -195,11 +239,11 @@ export function createManagePages(app) {
           } }, pick.filter === id ? icon('check') : null, text, h('span', { class: 'count' }, list.filter(test).length)))),
           h('span', { class: 'spacer' }),
           unnamed.length ? button(`Remove unnamed (${unnamed.length})`, async () => {
-            if (await ask(`Remove ${unnamed.length} unnamed images?`, `They are leftovers from builds and older versions on ${nameOf(c)}. Images in use are kept.`, 'Remove')) doIt(() => api('POST', '/api/images/prune', { conn: c, all: false }), (r) => `Removed. ${bytes(r.freed)} freed.`);
+            if (await ask(`Remove ${unnamed.length} unnamed images?`, `They are leftovers from builds and older versions on ${nameOf(c)}. Images in use are kept.`, 'Remove')) doIt(() => api('POST', '/api/images/prune', { conn: c, all: false }), (r) => `Removed. ${bytes(r.freed)} freed.`).then(measureAgain);
           }, { cls: 'small' }) : null,
           unused.length > unnamed.length ? button('Remove all unused', async () => {
             const names = unused.filter((i) => i.tags.length).map((i) => i.tags[0]);
-            if (await ask('Remove all unused images?', `No container on ${nameOf(c)} uses these:\n\n${names.slice(0, 15).join('\n')}${names.length > 15 ? `\nand ${names.length - 15} more` : ''}\n\nImages you built yourself cannot be downloaded again.`, 'Remove all', { danger: true })) doIt(() => api('POST', '/api/images/prune', { conn: c, all: true }), (r) => `Removed. ${bytes(r.freed)} freed.`);
+            if (await ask('Remove all unused images?', `No container on ${nameOf(c)} uses these:\n\n${names.slice(0, 15).join('\n')}${names.length > 15 ? `\nand ${names.length - 15} more` : ''}\n\nImages you built yourself cannot be downloaded again.`, 'Remove all', { danger: true })) doIt(() => api('POST', '/api/images/prune', { conn: c, all: true }), (r) => `Removed. ${bytes(r.freed)} freed.`).then(measureAgain);
           }, { cls: 'small' }) : null),
         body(d, () => (shown.length ? table(['Image', 'Size', 'Created', 'Used by', ''], shown.map((i) => {
           const ref = i.tags[0] || i.id;
@@ -381,7 +425,9 @@ export function createManagePages(app) {
       ev.preventDefault();
       save(false);
     });
-    const box = dialog(s ? s.name : 'New compose project', f, { wide: true, actions: readOnly ? [button('Copy folder path', () => copy(s.folder, 'Folder path')), button('Close', () => box.close(), { cls: 'primary' })]
+    const typed = () => ['yaml', 'env'].map((n) => (f.elements.namedItem(n) || { value: '' }).value).join('\0');
+    const before = typed();
+    const box = dialog(s ? s.name : 'New compose project', f, { wide: true, changed: () => typed() !== before, actions: readOnly ? [button('Copy folder path', () => copy(s.folder, 'Folder path')), button('Close', () => box.close(), { cls: 'primary' })]
       : [button('Save', () => save(false)), button('Save and start', () => save(true), { cls: 'primary' })] });
     return undefined;
   }

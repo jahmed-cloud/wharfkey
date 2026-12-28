@@ -13,6 +13,8 @@ echo   Installing Wharfkey
 echo.
 if not exist "%FOLDER%" mkdir "%FOLDER%" || goto failed
 powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; Invoke-WebRequest -UseBasicParsing ($env:WHARFKEY_SOURCE + '/wharfkey-windows-x64.exe') -OutFile $env:NEW" || goto failed
+rem Compare it with the list of the release, so a damaged download is never installed.
+powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; $list = (Invoke-WebRequest -UseBasicParsing ($env:WHARFKEY_SOURCE + '/SHA256SUMS')).Content; if ($list -is [byte[]]) { $list = [Text.Encoding]::ASCII.GetString($list) }; $file = [IO.File]::OpenRead($env:NEW); try { $sum = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($file)).Replace('-', '') } finally { $file.Close() }; if ($list -notmatch ('(?im)^' + $sum + '\s+\*?wharfkey-windows-x64\.exe\s*$')) { Remove-Item $env:NEW; throw 'The downloaded file is damaged. Nothing was installed.' }" || goto failed
 "%NEW%" --version >nul || goto failed
 
 rem Stop the version that runs now, and put the new one in its place.

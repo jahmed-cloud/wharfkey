@@ -37,6 +37,50 @@ fn remove(file: &Path) -> Result<()> {
     }
 }
 
+/// A backslash at the end would take the closing quote with it, as in "D:\".
+fn quoted(folder: &Path) -> String {
+    let path = folder.display().to_string();
+    format!("\"{path}{}\"", if path.ends_with('\\') { "\\" } else { "" })
+}
+
+// Windows' own numbers for these folders.
+const DESKTOP: u128 = 0xB4BFCC3A_DB2C_424C_B029_7FE99A87C641;
+const PROGRAMS: u128 = 0xA77F5D77_2E2B_44C3_A6A2_ABA601054A51;
+const STARTUP: u128 = 0xB97D20BB_F46A_4C97_BA10_5E3608430854;
+
+#[cfg(windows)]
+fn known_folder(id: u128) -> Option<PathBuf> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(id: *const Guid, flags: u32, user: *mut c_void, path: *mut *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(memory: *mut c_void);
+    }
+    let guid = Guid((id >> 96) as u32, (id >> 80) as u16, (id >> 64) as u16, (id as u64).to_be_bytes());
+    let mut path = std::ptr::null_mut();
+    // SAFETY: Windows sets the pointer to a text that ends with 0, which is freed once it was copied.
+    unsafe {
+        let ok = SHGetKnownFolderPath(&guid, 0, std::ptr::null_mut(), &mut path) == 0 && !path.is_null();
+        let found = ok.then(|| {
+            let length = (0..).take_while(|i| *path.add(*i) != 0).count();
+            PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, length)))
+        });
+        CoTaskMemFree(path.cast());
+        found
+    }
+}
+
+#[cfg(not(windows))]
+fn known_folder(_: u128) -> Option<PathBuf> {
+    None
+}
+
 async fn powershell(script: &str, env: &[(&str, String)]) -> crate::util::Ran {
     run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", script], 30_000, env).await
 }
@@ -49,7 +93,8 @@ impl Shortcuts {
         Shortcuts { home: home.into(), port, folders: Mutex::new(folders) }
     }
 
-    /// Asked from Windows, because the desktop is often moved to OneDrive.
+    /// Asked from Windows, because the desktop is often moved to OneDrive. Not through PowerShell: the
+    /// first look at the page waits for this, and PowerShell can take seconds to start.
     async fn find(&self) -> Result<Folders> {
         if !cfg!(windows) {
             return Err(Error::bad("Shortcuts are only made on Windows"));
@@ -57,16 +102,14 @@ impl Shortcuts {
         if let Some(known) = self.folders.lock().unwrap().clone() {
             return Ok(known);
         }
-        let r = powershell("[Console]::OutputEncoding = [Text.Encoding]::UTF8; foreach ($n in 'Desktop','Programs','Startup') { [Environment]::GetFolderPath($n) }", &[]).await;
-        let lines: Vec<PathBuf> = r.out.lines().map(|l| PathBuf::from(l.trim_start_matches('\u{feff}').trim())).collect();
-        let [desktop, programs, startup] = lines.as_slice() else { return Err(Error::new("Windows did not say where shortcuts go")) };
-        let found = Folders { desktop: desktop.clone(), programs: programs.clone(), startup: startup.clone() };
+        let folder = |id: u128| known_folder(id).ok_or_else(|| Error::new("Windows did not say where shortcuts go"));
+        let found = Folders { desktop: folder(DESKTOP)?, programs: folder(PROGRAMS)?, startup: folder(STARTUP)? };
         *self.folders.lock().unwrap() = Some(found.clone());
         Ok(found)
     }
 
     async fn create(&self, folder: &Path, extra: &str) -> Result<()> {
-        self.write(&folder.join(FILE), format!("--home \"{}\" --port {}{extra}", self.home.display(), self.port)).await
+        self.write(&folder.join(FILE), format!("--home {} --port {}{extra}", quoted(&self.home), self.port)).await
     }
 
     async fn write(&self, file: &Path, args: String) -> Result<()> {
@@ -104,7 +147,7 @@ impl Shortcuts {
     /// The agent (agent.rs), which remembers its own port.
     pub async fn set_agent_startup(&self, on: bool) -> Result<()> {
         let file = self.find().await?.startup.join(AGENT);
-        if on { self.write(&file, format!("agent --quiet --home \"{}\"", self.home.display())).await } else { remove(&file) }
+        if on { self.write(&file, format!("agent --quiet --home {}", quoted(&self.home))).await } else { remove(&file) }
     }
 }
 
@@ -112,6 +155,14 @@ impl Shortcuts {
 mod tests {
     use super::*;
     use crate::store::tests::Temp;
+
+    #[tokio::test]
+    async fn windows_says_where_shortcuts_go() {
+        let r = powershell("[Console]::OutputEncoding = [Text.Encoding]::UTF8; foreach ($n in 'Desktop','Programs','Startup') { [Environment]::GetFolderPath($n) }", &[]).await;
+        let said: Vec<PathBuf> = r.out.lines().map(|l| PathBuf::from(l.trim_start_matches('\u{feff}').trim())).collect();
+        assert_eq!(said, [DESKTOP, PROGRAMS, STARTUP].map(|id| known_folder(id).unwrap()));
+        assert_eq!((quoted(Path::new(r"D:\")).as_str(), quoted(Path::new(r"D:\my data")).as_str()), (r#""D:\\""#, r#""D:\my data""#));
+    }
 
     #[tokio::test]
     async fn shortcuts_point_at_this_program_and_can_be_taken_away() {

@@ -88,14 +88,26 @@ impl Conn {
         Conn::new("test", "Test", kind, Target::Socket("nowhere".into()), server, "")
     }
 
+    /// Did it answer the last time it was asked?
+    pub fn answers(&self) -> bool {
+        self.last.lock().unwrap().0.ok
+    }
+
     /// Reads a server's containers again, unless that is already happening.
     pub async fn refresh(&self) {
+        /// Also when this is dropped halfway. Otherwise the server would never be read again.
+        struct Done<'a>(&'a AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
         if self.busy.swap(true, Ordering::AcqRel) {
             return;
         }
+        let _done = Done(&self.busy);
         let listing = self.docker.list().await;
         *self.last.lock().unwrap() = (listing, now_ms());
-        self.busy.store(false, Ordering::Release);
     }
 }
 
@@ -260,6 +272,15 @@ impl Connections {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_server_is_read_again_after_a_refresh_that_was_broken_off() {
+        // It takes the connection, and never says anything.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let conn = Conn::with_target(Kind::Server, Target::Tcp { host: "127.0.0.1".into(), port: silent.local_addr().unwrap().port() });
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(200), conn.refresh()).await.is_err());
+        assert!(!conn.busy.load(Ordering::Acquire));
+    }
 
     #[test]
     fn server_details_are_checked_and_cannot_smuggle_in_ssh_options() {

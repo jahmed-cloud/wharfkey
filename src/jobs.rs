@@ -5,11 +5,12 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
+use futures_util::FutureExt;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
-use crate::util::{now_ms, uuid, Result};
+use crate::util::{now_ms, uuid, Error, Result};
 
 const KEEP: usize = 30;
 
@@ -113,7 +114,9 @@ impl Jobs {
             }
         }
         let task = Task(shared.clone());
-        let work = work(task.clone());
+        // A mistake in here must end the task, not leave it "working" for ever.
+        let work = std::panic::AssertUnwindSafe(work(task.clone())).catch_unwind();
+        let work = async move { work.await.unwrap_or_else(|_| Err(Error::new("Something went wrong inside Wharfkey"))) };
         tokio::spawn(async move {
             let status = tokio::select! {
                 result = work => match result {
@@ -168,7 +171,7 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::{pause, Error};
+    use crate::util::pause;
 
     async fn until_ended(jobs: &Jobs, id: &str) -> Value {
         loop {
@@ -198,5 +201,7 @@ mod tests {
         assert_eq!(until_ended(&jobs, &id).await["status"], "cancelled");
         assert!(jobs.read("nope", 0).is_none());
         assert_eq!(jobs.summaries(1)[0]["title"], "b");
+        let id = jobs.start("c", "", "x", "", |_| async { panic!("a mistake (this message belongs to the test)") });
+        assert_eq!(until_ended(&jobs, &id).await["status"], "failed");
     }
 }

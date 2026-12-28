@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use futures_util::future::BoxFuture;
 use regex_lite::Regex;
@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::client::ssh_args;
 use crate::connections::{Conn, Kind};
 use crate::jobs::Task;
-use crate::util::{command, text, Error, Item, Result};
+use crate::util::{command, private_folder, text, write_private, Error, Item, Result};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Stack {
@@ -101,7 +101,8 @@ pub struct Compose {
 }
 
 fn is_name(name: &str) -> bool {
-    Regex::new(r"^[a-z0-9][a-z0-9_-]{0,62}$").unwrap().is_match(name)
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9_-]{0,62}$").unwrap());
+    NAME.is_match(name)
 }
 
 fn read(file: &Path) -> String {
@@ -158,13 +159,12 @@ impl Compose {
         if body["isNew"] == true && folder.exists() {
             return Err(Error::bad(format!("There is already a project called {}", text(body, "name"))));
         }
-        std::fs::create_dir_all(&folder)?;
-        std::fs::write(folder.join("compose.yaml"), yaml.replace("\r\n", "\n"))?;
+        private_folder(&folder)?;
+        write_private(&folder.join("compose.yaml"), yaml.replace("\r\n", "\n").as_bytes())?;
         if let Some(env) = body["env"].as_str() {
-            std::fs::write(folder.join(".env"), env.replace("\r\n", "\n"))?;
+            write_private(&folder.join(".env"), env.replace("\r\n", "\n").as_bytes())?;
         }
-        std::fs::write(folder.join("wharfkey.json"), json!({ "conn": text(body, "conn") }).to_string())?;
-        Ok(())
+        write_private(&folder.join("wharfkey.json"), json!({ "conn": text(body, "conn") }).to_string().as_bytes())
     }
 
     /// Deletes the files Wharfkey wrote, nothing else. Containers must be removed first.

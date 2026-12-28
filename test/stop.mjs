@@ -57,8 +57,10 @@ try {
   make('wharfkey-test-shop', 'worker', 'unless-stopped', deaf, ['--label', 'com.docker.compose.depends_on=db:service_started:false']);
   make('wharfkey-test-shop', 'migrate', 'no', ['true']);
   make('wharfkey-test-crash', 'crash', 'no', ['sh', '-c', 'echo no settings; exit 3']);
-  await sleep(1500);
-  assert.deepEqual(really(), { db: 'running', web: 'running', worker: 'running', migrate: 'exited', crash: 'exited' });
+  // A busy machine needs a moment longer to run even a short program.
+  const ready = { db: 'running', web: 'running', worker: 'running', migrate: 'exited', crash: 'exited' };
+  for (let i = 0; i < 40 && !(really().migrate === 'exited' && really().crash === 'exited'); i++) await sleep(500);
+  assert.deepEqual(really(), ready);
 
   const r = spawnSync(program, ['--port', String(PORT), '--home', home, '--no-open'], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);

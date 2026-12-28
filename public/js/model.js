@@ -5,7 +5,10 @@ const STOPPED_BY_SIGNAL = new Set([130, 137, 143]); // how a normal "stop" often
 
 export const isOneShot = (c) => c.engine !== 'k8s' && c.state !== 'running' && c.exitCode === 0 && ONE_SHOT.test(c.service) && !c.published.length;
 export const failed = (c) => c.state !== 'running' && Boolean(c.exitCode) && !STOPPED_BY_SIGNAL.has(c.exitCode);
-export const isOn = (c) => (c.engine === 'k8s' ? c.desired > 0 : c.state === 'running' || c.state === 'stopping');
+// Something is still there to stop: also a container that is paused, or that keeps giving up.
+const ON = new Set(['running', 'stopping', 'restarting', 'paused']);
+export const isOn = (c) => (c.engine === 'k8s' ? c.desired > 0 : ON.has(c.state));
+export const isUnhealthy = (c) => c.state === 'running' && c.health === 'unhealthy';
 
 // Links may come from container labels, so only ever follow http(s).
 export function safeUrl(url) {
@@ -44,9 +47,15 @@ export function buildApps(state) {
     app.total = core.length || app.containers.length;
     app.running = core.filter((c) => c.state === 'running').length;
     app.anyOn = app.containers.some(isOn);
-    if (app.running === app.total) app.status = 'running';
+    app.unhealthy = core.filter(isUnhealthy).length;
+    const looping = core.some((c) => c.state === 'restarting');
+    // Something is wrong with it now. One that was stopped long ago, with an error, is not.
+    app.attention = looping || app.unhealthy > 0 || (app.anyOn && core.some(failed));
+    if (looping) app.status = 'looping';
+    else if (app.running === app.total) app.status = app.unhealthy ? 'unhealthy' : 'running';
     else if (core.some((c) => c.state === 'starting')) app.status = 'starting';
     else if (app.running) app.status = 'partial';
+    else if (core.some((c) => c.state === 'paused')) app.status = 'paused';
     else app.status = app.containers.some((c) => failed(c)) ? 'error' : 'stopped';
     app.saved = state.vault[app.key] || null;
     app.addresses = addressesOf(app);
@@ -137,6 +146,9 @@ export function statusText(app) {
     case 'running': return app.total > 1 ? `Running (${app.total})` : 'Running';
     case 'partial': return `${app.running} of ${app.total} running`;
     case 'starting': return 'Starting';
+    case 'unhealthy': return app.total > 1 ? `${app.unhealthy} of ${app.total} unhealthy` : 'Unhealthy';
+    case 'looping': return 'Keeps restarting';
+    case 'paused': return 'Paused';
     case 'error': return 'Stopped with an error';
     default: return 'Stopped';
   }
